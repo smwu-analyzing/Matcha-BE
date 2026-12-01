@@ -16,6 +16,8 @@ uv sync --dev
 
 환경변수 기본값은 [`.env.example`](.env.example)에서 확인할 수 있습니다.
 로컬에서 값을 변경해야 한다면 파일을 복사해 `.env`를 생성하세요.
+카카오 장소 검색을 사용하려면 카카오 디벨로퍼스의 REST API 키를
+`KAKAO_REST_API_KEY`에 설정해야 합니다.
 
 ```powershell
 Copy-Item .env.example .env
@@ -57,6 +59,7 @@ uv run fastapi dev
 - API 헬스체크: http://127.0.0.1:8000/api/v1/health
 - 호환용 헬스체크: http://127.0.0.1:8000/health
 - 공연 회차 목록: http://127.0.0.1:8000/api/v1/performances
+- 목적지 장소 검색: http://127.0.0.1:8000/api/v1/places/search?query=서울역
 
 ## Test
 
