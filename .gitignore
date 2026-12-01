@@ -1,9 +1,20 @@
 .venv/
 .env
+.env.*
+!.env.example
+
+*.db
+*.sqlite
+*.sqlite3
 
 __pycache__/
 *.py[cod]
 
+.coverage
+htmlcov/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+
+# 로컬 작업용 기능 명세 (지속 업데이트, Git 추적 제외)
+FEATURE_SPEC.md

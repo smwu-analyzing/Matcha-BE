@@ -5,24 +5,62 @@ Matcha 서비스의 FastAPI 백엔드입니다.
 ## Requirements
 
 - Python 3.12
-- uv
+- [uv](https://docs.astral.sh/uv/)
 
 ## Installation
 
 ```bash
-uv sync
+uv sync --dev
+```
+
+환경변수 기본값은 [`.env.example`](.env.example)에서 확인할 수 있습니다.
+로컬에서 값을 변경해야 한다면 파일을 복사해 `.env`를 생성하세요.
+
+```powershell
+Copy-Item .env.example .env
+```
+
+macOS/Linux에서는 `cp .env.example .env`를 사용합니다.
+
+기본 데이터베이스는 프로젝트 루트의 SQLite 파일을 사용합니다. 다른 DB를
+사용할 때는 해당 DB 드라이버를 추가하고 `.env`의 `DATABASE_URL`을 변경합니다.
+
+## Database migration
+
+```bash
+uv run alembic upgrade head
+```
+
+새 마이그레이션 생성:
+
+```bash
+uv run alembic revision --autogenerate -m "describe change"
 ```
 
 ## Run
 
 ```bash
-uv run fastapi dev main.py
+uv run fastapi dev
 ```
 
-## API Docs
+- API 문서: http://127.0.0.1:8000/docs
+- API 헬스체크: http://127.0.0.1:8000/api/v1/health
+- 호환용 헬스체크: http://127.0.0.1:8000/health
 
-- http://127.0.0.1:8000/docs
+## Test
 
-## Health Check
+```bash
+uv run pytest
+```
 
-- http://127.0.0.1:8000/health
+## Project structure
+
+```text
+app/
+├── api/          # API 라우터와 엔드포인트
+├── core/         # 환경설정 등 공통 구성
+├── db/           # DB 엔진, 세션, 모델 베이스
+├── models/       # SQLAlchemy 모델
+├── schemas/      # 요청/응답 스키마
+└── main.py       # FastAPI 애플리케이션 팩토리
+```

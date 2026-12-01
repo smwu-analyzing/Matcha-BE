@@ -1,16 +1,5 @@
-from fastapi import FastAPI
+"""Backward-compatible entrypoint for existing development commands."""
 
-app = FastAPI(
-    title="Matcha API",
-    version="0.1.0",
-)
+from app.main import app, create_app
 
-
-@app.get("/")
-async def root() -> dict[str, str]:
-    return {"message": "Matcha API"}
-
-
-@app.get("/health")
-async def health() -> dict[str, str]:
-    return {"status": "ok"}
+__all__ = ["app", "create_app"]

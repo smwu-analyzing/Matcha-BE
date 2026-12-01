@@ -5,7 +5,22 @@ description = "FastAPI backend for Matcha"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "alembic>=1.14.0",
     "fastapi[standard]>=0.163.1",
+    "pydantic-settings>=2.7.0",
+    "sqlalchemy>=2.0.36",
 ]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28.1",
+    "pytest>=8.3.4",
+]
+
 [tool.fastapi]
-entrypoint = "main:app"
+entrypoint = "app.main:app"
+
+[tool.pytest.ini_options]
+addopts = "-q"
+pythonpath = ["."]
+testpaths = ["tests"]
