@@ -13,7 +13,12 @@ class Settings(BaseSettings):
     app_name: str = "Matcha API"
     app_version: str = "0.1.0"
     api_v1_prefix: str = "/api/v1"
-    database_url: str = "sqlite:///./matcha.db"
+    database_url: str = (
+        "postgresql+psycopg://matcha:matcha@localhost:5432/matcha"
+    )
+    test_database_url: str = (
+        "postgresql+psycopg://matcha:matcha@localhost:5433/matcha_test"
+    )
     debug: bool = False
 
 

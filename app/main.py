@@ -1,8 +1,11 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 
 from app.api.router import api_router
 from app.api.routes.health import router as health_router
 from app.core.config import get_settings
+from app.core.exceptions import APIError
+from app.schemas.error import ErrorResponse
 
 
 def create_app() -> FastAPI:
@@ -12,6 +15,18 @@ def create_app() -> FastAPI:
         version=settings.app_version,
         debug=settings.debug,
     )
+
+    @application.exception_handler(APIError)
+    async def handle_api_error(_: Request, exc: APIError) -> JSONResponse:
+        content = ErrorResponse(
+            code=exc.code,
+            message=exc.message,
+            details=exc.details,
+        )
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=content.model_dump(mode="json"),
+        )
 
     @application.get("/", tags=["system"])
     def root() -> dict[str, str]:
