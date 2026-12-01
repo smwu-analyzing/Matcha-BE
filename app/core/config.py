@@ -14,10 +14,10 @@ class Settings(BaseSettings):
     app_version: str = "0.1.0"
     api_v1_prefix: str = "/api/v1"
     database_url: str = (
-        "postgresql+psycopg://matcha:matcha@localhost:5432/matcha"
+        "postgresql+psycopg://matcha:matcha@127.0.0.1:5432/matcha"
     )
     test_database_url: str = (
-        "postgresql+psycopg://matcha:matcha@localhost:5433/matcha_test"
+        "postgresql+psycopg://matcha:matcha@127.0.0.1:5433/matcha_test"
     )
     debug: bool = False
 
