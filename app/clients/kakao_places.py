@@ -68,7 +68,7 @@ class KakaoPlaceClient:
                 details={"provider": "kakao"},
             ) from exc
 
-        if response.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
+        if self._is_quota_exceeded(response):
             raise APIError(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 code="KAKAO_API_QUOTA_EXCEEDED",
@@ -90,6 +90,20 @@ class KakaoPlaceClient:
             )
 
         return self._parse_response(response, page=page, size=size)
+
+    @staticmethod
+    def _is_quota_exceeded(response: httpx.Response) -> bool:
+        if response.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
+            return True
+        if response.status_code != status.HTTP_400_BAD_REQUEST:
+            return False
+
+        try:
+            payload: Any = response.json()
+        except ValueError:
+            return False
+
+        return isinstance(payload, dict) and payload.get("code") == -10
 
     @staticmethod
     def _parse_response(

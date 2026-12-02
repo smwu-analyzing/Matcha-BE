@@ -120,6 +120,67 @@ def test_search_places_distinguishes_quota_error(client: TestClient) -> None:
     assert response.json()["details"]["upstream_status"] == 429
 
 
+def test_search_places_recognizes_kakao_quota_error_code(
+    client: TestClient,
+) -> None:
+    transport = httpx.MockTransport(
+        lambda _: httpx.Response(
+            400,
+            json={"code": -10, "msg": "API limit has been exceeded."},
+        )
+    )
+    app.dependency_overrides[get_kakao_place_client] = lambda: (
+        _client_with_transport(transport)
+    )
+
+    response = client.get(
+        "/api/v1/places/search",
+        params={"query": "서울역"},
+    )
+
+    assert response.status_code == 429
+    assert response.json()["code"] == "KAKAO_API_QUOTA_EXCEEDED"
+    assert response.json()["details"]["upstream_status"] == 400
+
+
+def test_search_places_keeps_non_quota_bad_request_generic(
+    client: TestClient,
+) -> None:
+    transport = httpx.MockTransport(
+        lambda _: httpx.Response(400, json={"code": -2, "msg": "Bad parameter"})
+    )
+    app.dependency_overrides[get_kakao_place_client] = lambda: (
+        _client_with_transport(transport)
+    )
+
+    response = client.get(
+        "/api/v1/places/search",
+        params={"query": "서울역"},
+    )
+
+    assert response.status_code == 502
+    assert response.json()["code"] == "KAKAO_API_ERROR"
+
+
+def test_search_places_keeps_malformed_bad_request_generic(
+    client: TestClient,
+) -> None:
+    transport = httpx.MockTransport(
+        lambda _: httpx.Response(400, content=b"not-json")
+    )
+    app.dependency_overrides[get_kakao_place_client] = lambda: (
+        _client_with_transport(transport)
+    )
+
+    response = client.get(
+        "/api/v1/places/search",
+        params={"query": "서울역"},
+    )
+
+    assert response.status_code == 502
+    assert response.json()["code"] == "KAKAO_API_ERROR"
+
+
 def test_search_places_converts_external_error(client: TestClient) -> None:
     transport = httpx.MockTransport(lambda _: httpx.Response(500))
     app.dependency_overrides[get_kakao_place_client] = lambda: (

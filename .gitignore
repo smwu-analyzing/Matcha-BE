@@ -17,5 +17,6 @@ htmlcov/
 .mypy_cache/
 
 # 로컬 작업 문서 (지속 업데이트, Git 추적 제외)
+AGENTS.md
 FEATURE_SPEC.md
 PROGRESS.md
