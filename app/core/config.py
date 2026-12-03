@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     test_database_url: str = (
         "postgresql+psycopg://matcha:matcha@127.0.0.1:5433/matcha_test"
     )
+    kakao_rest_api_key: str = ""
+    kakao_local_api_base_url: str = "https://dapi.kakao.com"
+    kakao_place_search_timeout_seconds: float = 5.0
     debug: bool = False
 
 
