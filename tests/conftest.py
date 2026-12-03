@@ -37,7 +37,10 @@ def test_engine() -> Generator[Engine, None, None]:
 def clean_catalog(test_engine: Engine) -> Generator[None, None, None]:
     with test_engine.begin() as connection:
         connection.execute(
-            text("TRUNCATE TABLE performances, venues RESTART IDENTITY CASCADE")
+            text(
+                "TRUNCATE TABLE data_source_records, performances, venues "
+                "RESTART IDENTITY CASCADE"
+            )
         )
     yield
 

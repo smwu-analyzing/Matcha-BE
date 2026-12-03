@@ -15,6 +15,7 @@ htmlcov/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+.uv-cache/
 
 # 로컬 작업 문서 (지속 업데이트, Git 추적 제외)
 AGENTS.md
