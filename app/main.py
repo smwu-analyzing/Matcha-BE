@@ -25,7 +25,10 @@ OPENAPI_TAGS = [
     },
     {"name": "공연장", "description": "등록된 공연장 상세 정보"},
     {"name": "장소", "description": "카카오 로컬 API 기반 귀가 목적지 검색"},
-    {"name": "알림", "description": "브라우저 설치별 귀가 알림 설정"},
+    {
+        "name": "알림",
+        "description": "브라우저 설치별 귀가 알림 설정과 FCM 설치 등록",
+    },
 ]
 
 

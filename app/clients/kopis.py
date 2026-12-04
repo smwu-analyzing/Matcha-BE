@@ -89,19 +89,29 @@ class KopisClient:
         performance_status: str = "ongoing",
         provider_status: str = "02",
     ) -> KopisPerformanceSearchResponse:
+        scan_size = 100
         response = await self._get(
             "/pblprfr",
             params={
                 "stdate": date_from.strftime("%Y%m%d"),
                 "eddate": date_to.strftime("%Y%m%d"),
                 "cpage": page,
-                "rows": size,
-                "shprfnm": query,
+                "rows": scan_size,
                 "prfstate": provider_status,
             },
         )
         root = self._parse_xml(response)
-        items = [self._parse_search_item(item) for item in root.findall(".//db")]
+        candidates = [
+            self._parse_search_item(item) for item in root.findall(".//db")
+        ][:scan_size]
+        normalized_query = self._normalize_artist_name(query)
+        items = [
+            item
+            for item in candidates
+            if normalized_query
+            in self._normalize_artist_name(item.concert_name)
+        ][:size]
+        has_next = len(candidates) == scan_size
         return KopisPerformanceSearchResponse(
             items=items,
             meta=KopisPerformanceSearchMetaResponse(
@@ -109,11 +119,11 @@ class KopisClient:
                 date_to=date_to,
                 page=page,
                 size=size,
-                has_next=len(items) == size,
+                has_next=has_next,
                 search_by="performance",
                 status=performance_status,
-                scanned_count=len(items),
-                partial=False,
+                scanned_count=len(candidates),
+                partial=has_next,
             ),
         )
 
@@ -482,7 +492,11 @@ class KopisClient:
         normalized_cast_names = {
             cls._normalize_artist_name(name) for name in cast_names if name.strip()
         }
-        return bool(normalized_cast_names & aliases)
+        return any(
+            alias in cast_name
+            for alias in aliases
+            for cast_name in normalized_cast_names
+        )
 
     @staticmethod
     def _normalize_artist_name(value: str) -> str:

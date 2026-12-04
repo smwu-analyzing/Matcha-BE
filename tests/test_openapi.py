@@ -26,6 +26,7 @@ def test_openapi_documents_current_api_contract(client: TestClient) -> None:
         "/api/v1/venues/{venue_id}",
         "/api/v1/places/search",
         "/api/v1/notification-preferences/{installation_id}",
+        "/api/v1/push-installations/{installation_id}",
     }
 
     search_operation = paths["/api/v1/performances/search"]["get"]

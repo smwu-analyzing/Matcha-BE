@@ -21,6 +21,9 @@ uv sync --dev
 - `GET /api/v1/performances/search`: KOPIS 공연 검색
 - `GET /api/v1/notification-preferences/{installation_id}`: 알림 설정 조회
 - `PUT /api/v1/notification-preferences/{installation_id}`: 알림 설정 생성·갱신
+- `GET /api/v1/push-installations/{installation_id}`: FCM 설치 등록 상태 조회
+- `PUT /api/v1/push-installations/{installation_id}`: FCM Installation ID 등록·갱신
+- `DELETE /api/v1/push-installations/{installation_id}`: FCM 설치 등록 해제
 
 홈 공연 목록은 기본 15분 동안 프로세스 메모리에 캐시하며
 `KOPIS_UPCOMING_CACHE_TTL_SECONDS`로 조정할 수 있습니다.
@@ -35,7 +38,27 @@ uv sync --dev
 UUID를 `installation_id`로 사용합니다. 퇴장 알림과 공연 종료 알림을 각각
 켜거나 끌 수 있으며 사전 알림 시간은 UI와 동일하게 5분, 10분, 20분 중에서
 선택합니다. 이 API는 설정만 저장하며 FCM 기기 등록, 알림 예약과 실제 발송은
-후속 기능에서 연결합니다.
+별도 구성으로 관리합니다.
+
+FCM 등록 API는 Firebase Installation ID(FID)를 저장하지만 응답에는 반환하지
+않습니다. 알림 예약은 공개 API로 받지 않고 귀가 분석 서비스가
+`schedule_notification`을 호출해 생성합니다. 동일한 중복 방지 키의 미발송 예약은
+새 기준 시각으로 갱신됩니다.
+
+Azure Functions의 `function_app.py`는 매분 발송 시각이 지난 예약을 조회해 FCM으로
+전송합니다. 일시적인 실패는 1분 후 최대 3회까지 재시도하고, FCM에서 해제된 설치로
+판정하면 해당 설치를 비활성화합니다. Function App에는 FastAPI와 동일한
+`DATABASE_URL`과 아래 설정을 Secret/App Setting으로 주입합니다.
+
+```text
+FIREBASE_PROJECT_ID=<Firebase 프로젝트 ID>
+FIREBASE_SERVICE_ACCOUNT_JSON=<서비스 계정 JSON 전체>
+NOTIFICATION_DISPATCH_BATCH_SIZE=100
+NOTIFICATION_RETRY_DELAY_SECONDS=60
+```
+
+`FIREBASE_SERVICE_ACCOUNT_JSON`과 FID는 로그에 기록하지 않습니다. 실제 브라우저
+권한 요청과 FID 발급은 프론트엔드에서 구현해야 합니다.
 
 
 ## Project structure

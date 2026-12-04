@@ -1,6 +1,13 @@
 from fastapi import APIRouter
 
-from app.api.routes import health, notifications, performances, places, venues
+from app.api.routes import (
+    health,
+    notifications,
+    performances,
+    places,
+    push_installations,
+    venues,
+)
 
 api_router = APIRouter()
 api_router.include_router(health.router, prefix="/health", tags=["상태"])
@@ -14,5 +21,10 @@ api_router.include_router(places.router, prefix="/places", tags=["장소"])
 api_router.include_router(
     notifications.router,
     prefix="/notification-preferences",
+    tags=["알림"],
+)
+api_router.include_router(
+    push_installations.router,
+    prefix="/push-installations",
     tags=["알림"],
 )

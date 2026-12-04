@@ -38,8 +38,8 @@ def clean_catalog(test_engine: Engine) -> Generator[None, None, None]:
     with test_engine.begin() as connection:
         connection.execute(
             text(
-                "TRUNCATE TABLE notification_preferences, data_source_records, "
-                "performances, venues "
+                "TRUNCATE TABLE notification_jobs, push_installations, "
+                "notification_preferences, data_source_records, performances, venues "
                 "RESTART IDENTITY CASCADE"
             )
         )

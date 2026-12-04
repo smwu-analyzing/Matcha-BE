@@ -1,0 +1,10 @@
+.git/
+.venv/
+.env
+.env.*
+.pytest_cache/
+.uv-cache/
+tests/
+AGENTS.md
+FEATURE_SPEC.md
+PROGRESS.md
