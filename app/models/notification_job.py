@@ -20,7 +20,7 @@ class NotificationJob(Base):
     __tablename__ = "notification_jobs"
     __table_args__ = (
         CheckConstraint(
-            "notification_type IN ('exit', 'concert_end')",
+            "notification_type IN ('exit', 'last_train_risk')",
             name="ck_notification_jobs_type",
         ),
         CheckConstraint(

@@ -2,17 +2,21 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class NotificationPreferenceUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     exit_notification_enabled: bool = Field(
         default=True,
         description="권장 퇴장 시각을 기준으로 한 퇴장 알림 활성화 여부"
     )
-    concert_end_notification_enabled: bool = Field(
+    last_train_risk_notification_enabled: bool = Field(
         default=True,
-        description="예상 공연 종료 시각을 기준으로 한 공연 종료 알림 활성화 여부"
+        description=(
+            "관람을 이어가면 막차를 놓칠 위험이 있을 때 보내는 알림 활성화 여부"
+        ),
     )
     advance_minutes: Literal[5, 10, 20] = Field(
         default=10,

@@ -6,12 +6,12 @@ from fastapi.testclient import TestClient
 def _settings(
     *,
     exit_enabled: bool = True,
-    concert_end_enabled: bool = True,
+    last_train_risk_enabled: bool = True,
     advance_minutes: int = 10,
 ) -> dict[str, object]:
     return {
         "exit_notification_enabled": exit_enabled,
-        "concert_end_notification_enabled": concert_end_enabled,
+        "last_train_risk_notification_enabled": last_train_risk_enabled,
         "advance_minutes": advance_minutes,
     }
 
@@ -28,7 +28,7 @@ def test_save_and_read_notification_preference(client: TestClient) -> None:
     body = saved.json()
     assert body["installation_id"] == str(installation_id)
     assert body["exit_notification_enabled"] is True
-    assert body["concert_end_notification_enabled"] is True
+    assert body["last_train_risk_notification_enabled"] is True
     assert body["advance_minutes"] == 10
     assert body["created_at"]
     assert body["updated_at"]
@@ -51,7 +51,7 @@ def test_notification_preference_uses_ui_defaults(client: TestClient) -> None:
 
     assert response.status_code == 200
     assert response.json()["exit_notification_enabled"] is True
-    assert response.json()["concert_end_notification_enabled"] is True
+    assert response.json()["last_train_risk_notification_enabled"] is True
     assert response.json()["advance_minutes"] == 10
 
 
@@ -66,7 +66,7 @@ def test_save_notification_preference_updates_existing_row(
         path,
         json=_settings(
             exit_enabled=False,
-            concert_end_enabled=True,
+            last_train_risk_enabled=True,
             advance_minutes=20,
         ),
     )
@@ -75,7 +75,7 @@ def test_save_notification_preference_updates_existing_row(
     assert updated.status_code == 200
     assert updated.json()["installation_id"] == str(installation_id)
     assert updated.json()["exit_notification_enabled"] is False
-    assert updated.json()["concert_end_notification_enabled"] is True
+    assert updated.json()["last_train_risk_notification_enabled"] is True
     assert updated.json()["advance_minutes"] == 20
     assert updated.json()["created_at"] == first.json()["created_at"]
 
@@ -109,12 +109,23 @@ def test_notification_preference_allows_both_alerts_to_be_disabled(
 ) -> None:
     response = client.put(
         f"/api/v1/notification-preferences/{uuid4()}",
-        json=_settings(exit_enabled=False, concert_end_enabled=False),
+        json=_settings(exit_enabled=False, last_train_risk_enabled=False),
     )
 
     assert response.status_code == 200
     assert response.json()["exit_notification_enabled"] is False
-    assert response.json()["concert_end_notification_enabled"] is False
+    assert response.json()["last_train_risk_notification_enabled"] is False
+
+
+def test_notification_preference_rejects_removed_concert_end_field(
+    client: TestClient,
+) -> None:
+    response = client.put(
+        f"/api/v1/notification-preferences/{uuid4()}",
+        json={"concert_end_notification_enabled": False},
+    )
+
+    assert response.status_code == 422
 
 
 def test_notification_preference_not_found(client: TestClient) -> None:

@@ -175,6 +175,32 @@ def test_schedule_notification_skips_disabled_type(
     assert job is None
 
 
+def test_schedule_notification_skips_disabled_last_train_risk(
+    client: TestClient, db_session: Session
+) -> None:
+    installation_id = uuid4()
+    client.put(
+        f"/api/v1/notification-preferences/{installation_id}",
+        json={"last_train_risk_notification_enabled": False},
+    )
+    client.put(
+        f"/api/v1/push-installations/{installation_id}",
+        json={"fid": f"firebase-installation-id-{installation_id}"},
+    )
+
+    job = schedule_notification(
+        db_session,
+        installation_id=installation_id,
+        notification_type="last_train_risk",
+        reference_at=datetime(2026, 12, 5, 22, 0, tzinfo=UTC),
+        deduplication_key="recommendation-disabled:last-train-risk",
+        title="막차 위험 알림",
+        body="계속 관람하면 막차를 놓칠 수 있어요.",
+    )
+
+    assert job is None
+
+
 def test_cancel_notification_prevents_dispatch(
     client: TestClient, db_session: Session, test_engine: Engine
 ) -> None:
@@ -307,6 +333,43 @@ def test_dispatch_rechecks_preference_before_delivery(
     client.put(
         f"/api/v1/notification-preferences/{installation_id}",
         json={"exit_notification_enabled": False},
+    )
+    sender = CountingSender()
+
+    summary = dispatch_due_notifications(
+        sessionmaker(bind=test_engine, expire_on_commit=False),
+        sender=sender,
+        now=now,
+    )
+
+    db_session.expire_all()
+    cancelled_job = db_session.get(NotificationJob, job.id)
+    assert summary.cancelled == 1
+    assert sender.job_ids == []
+    assert cancelled_job is not None
+    assert cancelled_job.status == "cancelled"
+    assert cancelled_job.last_error_code == "NOTIFICATION_PREFERENCE_DISABLED"
+
+
+def test_dispatch_rechecks_last_train_risk_preference_before_delivery(
+    client: TestClient, db_session: Session, test_engine: Engine
+) -> None:
+    installation_id = uuid4()
+    _register(client, installation_id)
+    now = datetime(2026, 12, 5, 13, 0, tzinfo=UTC)
+    job = schedule_notification(
+        db_session,
+        installation_id=installation_id,
+        notification_type="last_train_risk",
+        reference_at=now + timedelta(minutes=10),
+        deduplication_key="recommendation-disabled:last-train-risk-dispatch",
+        title="막차 위험 알림",
+        body="계속 관람하면 막차를 놓칠 수 있어요.",
+    )
+    assert job is not None
+    client.put(
+        f"/api/v1/notification-preferences/{installation_id}",
+        json={"last_train_risk_notification_enabled": False},
     )
     sender = CountingSender()
 
