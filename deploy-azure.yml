@@ -1,0 +1,124 @@
+name: Backend CI/CD
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RESOURCE_GROUP: smu-team2
+  ACR_NAME: caac7b294524acr
+  IMAGE_NAME: matcha-be
+  CONTAINER_APP_NAME: matcha-be
+  HEALTH_URL: https://matcha-be.lemonhill-6dea39e7.eastasia.azurecontainerapps.io/health
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+
+    services:
+      postgres-test:
+        image: postgis/postgis:17-3.5
+        env:
+          POSTGRES_USER: matcha
+          POSTGRES_PASSWORD: matcha
+          POSTGRES_DB: matcha_test
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U matcha -d matcha_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --dev --frozen
+
+      - name: Run tests
+        run: uv run pytest
+
+      - name: Compile Python
+        run: uv run python -m compileall -q app
+
+      - name: Check diff formatting
+        run: git diff --check
+
+  deploy:
+    name: Deploy
+    if: github.event_name != 'pull_request'
+    needs: test
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Sign in to Azure with OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Build image in ACR
+        shell: bash
+        run: |
+          IMAGE_TAG="${GITHUB_SHA::12}"
+          az acr build \
+            --registry "$ACR_NAME" \
+            --image "$IMAGE_NAME:$IMAGE_TAG" \
+            .
+          echo "IMAGE_TAG=$IMAGE_TAG" >> "$GITHUB_ENV"
+
+      - name: Deploy Container App
+        shell: bash
+        run: |
+          az extension add \
+            --name containerapp \
+            --upgrade \
+            --only-show-errors
+
+          az containerapp update \
+            --name "$CONTAINER_APP_NAME" \
+            --resource-group "$RESOURCE_GROUP" \
+            --image "$ACR_NAME.azurecr.io/$IMAGE_NAME:$IMAGE_TAG" \
+            --output none
+
+      - name: Verify deployment
+        shell: bash
+        run: |
+          for attempt in {1..30}; do
+            if curl --fail --silent --show-error "$HEALTH_URL"; then
+              exit 0
+            fi
+            sleep 10
+          done
+
+          echo "Health check failed."
+          exit 1
