@@ -33,6 +33,7 @@ class KopisPerformanceDetail:
     status: str
     runtime: str | None
     schedule: str | None
+    poster_url: str | None
     raw_xml: str
 
 
@@ -85,6 +86,8 @@ class KopisClient:
         date_to: date,
         page: int = 1,
         size: int = 20,
+        performance_status: str = "ongoing",
+        provider_status: str = "02",
     ) -> KopisPerformanceSearchResponse:
         response = await self._get(
             "/pblprfr",
@@ -94,7 +97,7 @@ class KopisClient:
                 "cpage": page,
                 "rows": size,
                 "shprfnm": query,
-                "prfstate": "02",
+                "prfstate": provider_status,
             },
         )
         root = self._parse_xml(response)
@@ -108,6 +111,7 @@ class KopisClient:
                 size=size,
                 has_next=len(items) == size,
                 search_by="performance",
+                status=performance_status,
                 scanned_count=len(items),
                 partial=False,
             ),
@@ -200,6 +204,9 @@ class KopisClient:
         size: int = 20,
         candidate_limit: int = 20,
         artist_aliases: dict[str, list[str]] | None = None,
+        performance_status: str = "ongoing",
+        provider_status: str = "02",
+        provider_status_label: str = "공연중",
     ) -> KopisPerformanceSearchResponse:
         scan_size = min(size, candidate_limit)
         response = await self._get(
@@ -210,7 +217,7 @@ class KopisClient:
                 "cpage": page,
                 "rows": scan_size,
                 "shcate": "CCCD",
-                "prfstate": "02",
+                "prfstate": provider_status,
             },
         )
         root = self._parse_xml(response)
@@ -231,8 +238,8 @@ class KopisClient:
             candidate
             for candidate, detail in zip(candidates, details, strict=True)
             if candidate.genre == "대중음악"
-            and candidate.status == "공연중"
-            and detail.status == "공연중"
+            and candidate.status == provider_status_label
+            and detail.status == provider_status_label
             and self._cast_matches_artist(detail.cast, aliases)
         ]
         has_next = len(candidates) == scan_size
@@ -245,6 +252,7 @@ class KopisClient:
                 size=size,
                 has_next=has_next,
                 search_by="artist",
+                status=performance_status,
                 scanned_count=len(candidates),
                 partial=has_next,
             ),
@@ -288,6 +296,7 @@ class KopisClient:
                 status=self._required_text(item, "prfstate"),
                 runtime=self._optional_text(item, "prfruntime"),
                 schedule=self._optional_text(item, "dtguidance"),
+                poster_url=self._optional_text(item, "poster"),
                 raw_xml=response.text,
             )
             self._cache_detail(detail)

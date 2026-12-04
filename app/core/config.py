@@ -25,7 +25,6 @@ class Settings(BaseSettings):
     kakao_local_api_base_url: str = "https://dapi.kakao.com"
     kakao_place_search_timeout_seconds: float = 5.0
     kopis_api_key: str = ""
-    kopis_import_api_key: str = ""
     kopis_api_base_url: str = "https://kopis.or.kr/openApi/restful"
     kopis_api_timeout_seconds: float = 5.0
     kopis_artist_search_candidate_limit: int = Field(default=20, ge=1, le=100)

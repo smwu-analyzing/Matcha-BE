@@ -22,6 +22,7 @@ class KopisPerformanceSearchMetaResponse(BaseModel):
     size: int
     has_next: bool
     search_by: Literal["performance", "artist"]
+    status: Literal["upcoming", "ongoing"]
     scanned_count: int
     partial: bool
 
@@ -41,6 +42,25 @@ class KopisUpcomingPerformanceMetaResponse(BaseModel):
 class KopisUpcomingPerformanceResponse(BaseModel):
     items: list[KopisPerformanceSearchItemResponse]
     meta: KopisUpcomingPerformanceMetaResponse
+
+
+class KopisPerformanceSessionResponse(BaseModel):
+    sequence: int
+    scheduled_start_at: datetime
+
+
+class KopisPerformanceDateSessionsResponse(BaseModel):
+    performance_date: date
+    sessions: list[KopisPerformanceSessionResponse]
+
+
+class KopisUpcomingPerformanceDetailResponse(
+    KopisPerformanceSearchItemResponse
+):
+    artist_names: list[str]
+    runtime_min: int | None
+    schedule_text: str | None
+    available_dates: list[KopisPerformanceDateSessionsResponse]
 
 
 class KopisPerformanceImportRequest(BaseModel):

@@ -4,16 +4,11 @@ from datetime import date
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
 
 from app.api.routes.performances import get_kopis_client, get_service_date
 from app.clients.kopis import KopisClient
 from app.core.config import Settings, get_settings
 from app.main import app
-from app.models import DataSourceRecord, Performance, Venue
-
-IMPORT_HEADERS = {"X-KOPIS-Import-Key": "test-import-key"}
 
 
 @pytest.fixture(autouse=True)
@@ -21,7 +16,6 @@ def fixed_service_date() -> Generator[None, None, None]:
     app.dependency_overrides[get_service_date] = lambda: date(2026, 12, 1)
     app.dependency_overrides[get_settings] = lambda: Settings(
         _env_file=None,
-        kopis_import_api_key="test-import-key",
     )
     yield
     app.dependency_overrides.pop(get_service_date, None)
@@ -100,6 +94,7 @@ PERFORMANCE_XML = """<?xml version="1.0" encoding="UTF-8"?>
     <prfstate>공연예정</prfstate>
     <mt10id>FC123456</mt10id>
     <dtguidance>목요일(19:00), 금요일(18:00)</dtguidance>
+    <poster>https://example.com/detail-poster.jpg</poster>
   </db>
 </dbs>
 """
@@ -217,10 +212,34 @@ def test_search_kopis_performances_returns_normalized_items(
             "size": 5,
             "has_next": False,
             "search_by": "performance",
+            "status": "ongoing",
             "scanned_count": 1,
             "partial": False,
         },
     }
+
+
+def test_search_kopis_performances_supports_upcoming_status(
+    client: TestClient,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.params["prfstate"] == "01"
+        return httpx.Response(
+            200,
+            content=SEARCH_XML.replace("공연중", "공연예정").encode(),
+        )
+
+    kopis_client = _mock_client(httpx.MockTransport(handler))
+    app.dependency_overrides[get_kopis_client] = lambda: kopis_client
+
+    response = client.get(
+        "/api/v1/performances/search",
+        params={"query": "샘플 아이돌", "status": "upcoming"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["items"][0]["status"] == "공연예정"
+    assert response.json()["meta"]["status"] == "upcoming"
 
 
 def test_get_upcoming_performances_returns_nearest_scheduled_concerts(
@@ -244,11 +263,11 @@ def test_get_upcoming_performances_returns_nearest_scheduled_concerts(
     app.dependency_overrides[get_kopis_client] = lambda: kopis_client
 
     response = client.get(
-        "/api/v1/home/upcoming-performances",
+        "/api/v1/performances/upcoming",
         params={"limit": 3},
     )
     cached_response = client.get(
-        "/api/v1/home/upcoming-performances",
+        "/api/v1/performances/upcoming",
         params={"limit": 5},
     )
 
@@ -268,13 +287,50 @@ def test_get_upcoming_performances_returns_nearest_scheduled_concerts(
     }
 
 
+def test_get_upcoming_performance_detail_returns_dates_and_sessions(
+    client: TestClient,
+) -> None:
+    kopis_client = _mock_client(httpx.MockTransport(_kopis_transport))
+    app.dependency_overrides[get_kopis_client] = lambda: kopis_client
+
+    response = client.get("/api/v1/performances/kopis/PF123456")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["kopis_id"] == "PF123456"
+    assert body["artist_names"] == ["샘플 아이돌"]
+    assert body["runtime_min"] == 150
+    assert body["schedule_text"] == "목요일(19:00), 금요일(18:00)"
+    assert body["poster_url"] == "https://example.com/detail-poster.jpg"
+    assert body["available_dates"] == [
+        {
+            "performance_date": "2026-12-10",
+            "sessions": [
+                {
+                    "sequence": 1,
+                    "scheduled_start_at": "2026-12-10T19:00:00+09:00",
+                }
+            ],
+        },
+        {
+            "performance_date": "2026-12-11",
+            "sessions": [
+                {
+                    "sequence": 1,
+                    "scheduled_start_at": "2026-12-11T18:00:00+09:00",
+                }
+            ],
+        },
+    ]
+
+
 @pytest.mark.parametrize("limit", [2, 6])
 def test_get_upcoming_performances_rejects_limit_outside_home_range(
     client: TestClient,
     limit: int,
 ) -> None:
     response = client.get(
-        "/api/v1/home/upcoming-performances",
+        "/api/v1/performances/upcoming",
         params={"limit": limit},
     )
 
@@ -342,6 +398,7 @@ def test_search_kopis_performances_by_artist_uses_aliases_and_detail_cache(
         "size": 20,
         "has_next": True,
         "search_by": "artist",
+        "status": "ongoing",
         "scanned_count": 3,
         "partial": True,
     }
@@ -374,7 +431,6 @@ def test_artist_search_preserves_matches_when_size_is_below_candidate_limit(
     app.dependency_overrides[get_kopis_client] = lambda: kopis_client
     app.dependency_overrides[get_settings] = lambda: Settings(
         _env_file=None,
-        kopis_import_api_key="test-import-key",
         kopis_artist_search_candidate_limit=3,
         kopis_artist_aliases={"아이브": ["IVE"]},
     )
@@ -563,125 +619,3 @@ def test_search_kopis_performances_converts_no_data_code_to_empty_items(
     assert response.status_code == 200
     assert response.json()["items"] == []
 
-
-def test_import_kopis_performance_is_idempotent(
-    client: TestClient,
-    db_session: Session,
-) -> None:
-    app.dependency_overrides[get_kopis_client] = lambda: _mock_client(
-        httpx.MockTransport(_kopis_transport)
-    )
-    payload = {
-        "kopis_id": "PF123456",
-        "artist_name": "샘플 아이돌",
-        "scheduled_start_at": "2026-12-10T19:00:00+09:00",
-        "show_sequence": 1,
-    }
-
-    first = client.post(
-        "/api/v1/performances/import",
-        json=payload,
-        headers=IMPORT_HEADERS,
-    )
-    second = client.post(
-        "/api/v1/performances/import",
-        json=payload,
-        headers=IMPORT_HEADERS,
-    )
-
-    assert first.status_code == 201
-    assert second.status_code == 200
-    assert first.json()["id"] == second.json()["id"]
-    assert second.json()["concert_name"] == "샘플 아이돌 월드 투어"
-    assert second.json()["official_runtime_min"] == 150
-    assert second.json()["performance_type"] == "concert"
-    assert second.json()["status"] == "scheduled"
-    assert second.json()["venue"]["kopis_venue_id"] == "FC123456"
-    assert second.json()["venue"]["location"] == {
-        "latitude": 37.5678,
-        "longitude": 127.1234,
-    }
-
-    assert db_session.scalar(select(func.count()).select_from(Performance)) == 1
-    assert db_session.scalar(select(func.count()).select_from(Venue)) == 1
-    assert (
-        db_session.scalar(select(func.count()).select_from(DataSourceRecord)) == 2
-    )
-    source_types = set(db_session.scalars(select(DataSourceRecord.resource_type)))
-    assert source_types == {"performance", "venue"}
-
-
-def test_import_kopis_performance_requires_operator_key(
-    client: TestClient,
-) -> None:
-    response = client.post(
-        "/api/v1/performances/import",
-        json={
-            "kopis_id": "PF123456",
-            "artist_name": "샘플 아이돌",
-            "scheduled_start_at": "2026-12-10T19:00:00+09:00",
-        },
-    )
-
-    assert response.status_code == 401
-    assert response.json()["code"] == "KOPIS_IMPORT_UNAUTHORIZED"
-
-
-def test_import_kopis_performance_requires_server_auth_configuration(
-    client: TestClient,
-) -> None:
-    app.dependency_overrides[get_settings] = lambda: Settings(
-        _env_file=None,
-        kopis_import_api_key="",
-    )
-
-    response = client.post(
-        "/api/v1/performances/import",
-        json={
-            "kopis_id": "PF123456",
-            "artist_name": "샘플 아이돌",
-            "scheduled_start_at": "2026-12-10T19:00:00+09:00",
-        },
-        headers=IMPORT_HEADERS,
-    )
-
-    assert response.status_code == 503
-    assert response.json()["code"] == "KOPIS_IMPORT_AUTH_NOT_CONFIGURED"
-
-
-def test_import_kopis_performance_rejects_session_outside_period(
-    client: TestClient,
-    db_session: Session,
-) -> None:
-    app.dependency_overrides[get_kopis_client] = lambda: _mock_client(
-        httpx.MockTransport(_kopis_transport)
-    )
-
-    response = client.post(
-        "/api/v1/performances/import",
-        json={
-            "kopis_id": "PF123456",
-            "artist_name": "샘플 아이돌",
-            "scheduled_start_at": "2026-12-12T19:00:00+09:00",
-        },
-        headers=IMPORT_HEADERS,
-    )
-
-    assert response.status_code == 422
-    assert response.json()["code"] == "INVALID_PERFORMANCE_SESSION"
-    assert db_session.scalar(select(func.count()).select_from(Performance)) == 0
-    assert db_session.scalar(select(func.count()).select_from(Venue)) == 0
-
-
-def test_import_kopis_performance_requires_timezone(client: TestClient) -> None:
-    response = client.post(
-        "/api/v1/performances/import",
-        json={
-            "kopis_id": "PF123456",
-            "artist_name": "샘플 아이돌",
-            "scheduled_start_at": "2026-12-10T19:00:00",
-        },
-        headers=IMPORT_HEADERS,
-    )
-
-    assert response.status_code == 422
