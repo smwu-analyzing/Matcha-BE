@@ -36,5 +36,21 @@ class PerformanceResponse(BaseModel):
     venue: VenueSummaryResponse
 
 
+class ExitEstimateResponse(BaseModel):
+    p50_end_time: datetime
+    p80_end_time: datetime
+    p90_end_time: datetime
+    default_exit_min: int | None
+    estimated_exit_at: datetime | None
+    prediction_method: str
+    same_tour_history_exists: bool
+    model_version: str
+    last_train_exit_time: str
+
+
+class PerformanceDetailResponse(PerformanceResponse):
+    exit_estimate: ExitEstimateResponse | None = None
+
+
 class PerformanceListResponse(BaseModel):
     items: list[PerformanceResponse]

@@ -76,6 +76,52 @@ def catalog(db_session: Session) -> dict[str, int]:
     }
 
 
+def test_list_performances(client: TestClient, catalog: dict[str, int]) -> None:
+    response = client.get("/api/v1/performances")
+
+    assert response.status_code == 200
+    items = response.json()["items"]
+    assert [item["id"] for item in items] == [
+        catalog["first_id"],
+        catalog["second_id"],
+        catalog["other_id"],
+    ]
+    assert items[0]["venue"]["location"] == {
+        "latitude": pytest.approx(37.5678),
+        "longitude": pytest.approx(127.1234),
+    }
+    assert items[0]["scheduled_start_at"].endswith(("Z", "+00:00"))
+
+
+def test_filter_performances(
+    client: TestClient, catalog: dict[str, int]
+) -> None:
+    response = client.get(
+        "/api/v1/performances",
+        params={
+            "artist_name": "아이돌",
+            "date_from": "2026-12-11",
+            "date_to": "2026-12-11",
+            "status": "scheduled",
+        },
+    )
+
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()["items"]] == [
+        catalog["second_id"]
+    ]
+
+
+def test_get_performance(client: TestClient, catalog: dict[str, int]) -> None:
+    response = client.get(
+        f"/api/v1/performances/{catalog['first_id']}"
+    )
+
+    assert response.status_code == 200
+    assert response.json()["concert_name"] == "샘플 투어"
+    assert response.json()["venue"]["id"] == catalog["venue_id"]
+
+
 def test_get_venue_hides_internal_config(
     client: TestClient, catalog: dict[str, int]
 ) -> None:
@@ -87,15 +133,36 @@ def test_get_venue_hides_internal_config(
     assert "exit_time_config" not in body
 
 
-def test_venue_not_found(client: TestClient) -> None:
-    response = client.get("/api/v1/venues/999999")
+@pytest.mark.parametrize(
+    ("path", "resource"),
+    [
+        ("/api/v1/performances/999999", "performance"),
+        ("/api/v1/venues/999999", "venue"),
+    ],
+)
+def test_resource_not_found(
+    client: TestClient, path: str, resource: str
+) -> None:
+    response = client.get(path)
 
     assert response.status_code == 404
     assert response.json() == {
         "code": "RESOURCE_NOT_FOUND",
-        "message": "공연장을 찾을 수 없습니다.",
-        "details": {"resource": "venue", "id": 999999},
+        "message": "공연 회차를 찾을 수 없습니다."
+        if resource == "performance"
+        else "공연장을 찾을 수 없습니다.",
+        "details": {"resource": resource, "id": 999999},
     }
+
+
+def test_invalid_date_range(client: TestClient) -> None:
+    response = client.get(
+        "/api/v1/performances",
+        params={"date_from": "2026-12-11", "date_to": "2026-12-10"},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["code"] == "INVALID_DATE_RANGE"
 
 
 def test_duplicate_performance_is_rejected(

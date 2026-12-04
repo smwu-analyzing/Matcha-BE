@@ -6,7 +6,7 @@ def test_openapi_documents_current_api_contract(client: TestClient) -> None:
 
     assert response.status_code == 200
     document = response.json()
-    assert "아직 구현되지 않은" in document["info"]["description"]
+    assert "미래 자동차 경로" in document["info"]["description"]
     assert [tag["name"] for tag in document["tags"]] == [
         "시스템",
         "상태",
@@ -19,20 +19,34 @@ def test_openapi_documents_current_api_contract(client: TestClient) -> None:
     assert set(paths) == {
         "/",
         "/api/v1/health",
-        "/api/v1/performances/upcoming",
-        "/api/v1/performances/kopis/{kopis_id}",
+        "/api/v1/performances",
         "/api/v1/performances/search",
+        "/api/v1/performances/import",
+        "/api/v1/performances/{performance_id}",
+        "/api/v1/performances/{performance_id}/route",
         "/api/v1/venues/{venue_id}",
         "/api/v1/places/search",
     }
 
+    import_operation = paths["/api/v1/performances/import"]["post"]
+    assert import_operation["tags"] == ["공연"]
+    assert set(import_operation["responses"]) >= {"200", "201", "401", "404"}
+    assert (
+        import_operation["responses"]["201"]["description"]
+        == "새 공연 회차를 등록함"
+    )
+
     search_operation = paths["/api/v1/performances/search"]["get"]
     parameters = {item["name"]: item for item in search_operation["parameters"]}
-    assert set(parameters) == {
-        "query",
-        "search_by",
-        "status",
-        "page",
-        "size",
-    }
+    assert set(parameters) == {"query", "search_by", "page", "size"}
     assert parameters["search_by"]["description"].startswith("검색 기준")
+
+
+def test_openapi_describes_import_request_fields(client: TestClient) -> None:
+    document = client.get("/openapi.json").json()
+    schema = document["components"]["schemas"]["KopisPerformanceImportRequest"]
+
+    assert schema["properties"]["kopis_id"]["description"] == "KOPIS 공연 식별자"
+    assert "시간대 오프셋 필수" in schema["properties"]["scheduled_start_at"][
+        "description"
+    ]

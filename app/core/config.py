@@ -24,13 +24,15 @@ class Settings(BaseSettings):
     kakao_rest_api_key: str = ""
     kakao_local_api_base_url: str = "https://dapi.kakao.com"
     kakao_place_search_timeout_seconds: float = 5.0
+    kakao_mobility_api_base_url: str = "https://apis-navi.kakaomobility.com"
+    kakao_mobility_timeout_seconds: float = 8.0
     kopis_api_key: str = ""
+    kopis_import_api_key: str = ""
     kopis_api_base_url: str = "https://kopis.or.kr/openApi/restful"
     kopis_api_timeout_seconds: float = 5.0
     kopis_artist_search_candidate_limit: int = Field(default=20, ge=1, le=100)
     kopis_detail_cache_ttl_seconds: float = Field(default=1800.0, ge=0)
     kopis_detail_cache_max_entries: int = Field(default=500, ge=1)
-    kopis_upcoming_cache_ttl_seconds: float = Field(default=900.0, ge=0)
     kopis_artist_detail_concurrency: int = Field(default=5, ge=1, le=20)
     kopis_artist_aliases: dict[str, list[str]] = Field(default_factory=dict)
     debug: bool = False

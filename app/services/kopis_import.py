@@ -1,4 +1,5 @@
 import hashlib
+import re
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -14,7 +15,6 @@ from app.models import DataSourceRecord, Performance, Venue
 from app.schemas.catalog import PerformanceResponse
 from app.schemas.kopis import KopisPerformanceImportRequest
 from app.services.catalog import get_performance
-from app.services.kopis_schedule import parse_kopis_runtime_minutes
 
 SEOUL = ZoneInfo("Asia/Seoul")
 
@@ -130,9 +130,7 @@ def _persist_kopis_performance(
             performance_type=_performance_type(performance_detail.genre),
             performance_date=performance_date,
             scheduled_start_at=scheduled_start_at,
-            official_runtime_min=parse_kopis_runtime_minutes(
-                performance_detail.runtime
-            ),
+            official_runtime_min=_runtime_minutes(performance_detail.runtime),
             show_sequence=request.show_sequence,
             kopis_id=performance_detail.kopis_id,
             status=_performance_status(performance_detail.status),
@@ -146,9 +144,7 @@ def _persist_kopis_performance(
         performance.performance_type = _performance_type(performance_detail.genre)
         performance.performance_date = performance_date
         performance.scheduled_start_at = scheduled_start_at
-        performance.official_runtime_min = parse_kopis_runtime_minutes(
-            performance_detail.runtime
-        )
+        performance.official_runtime_min = _runtime_minutes(performance_detail.runtime)
         performance.show_sequence = request.show_sequence
         performance.kopis_id = performance_detail.kopis_id
         performance.status = _performance_status(performance_detail.status)
@@ -233,6 +229,19 @@ def _upsert_source_record(
     record.payload_hash = payload_hash
     record.raw_payload = raw_payload
     record.fetched_at = fetched_at
+
+
+def _runtime_minutes(runtime: str | None) -> int | None:
+    if runtime is None:
+        return None
+    hours_match = re.search(r"(\d+)\s*시간", runtime)
+    minutes_match = re.search(r"(\d+)\s*분", runtime)
+    if hours_match is None and minutes_match is None:
+        return None
+    hours = int(hours_match.group(1)) if hours_match else 0
+    minutes = int(minutes_match.group(1)) if minutes_match else 0
+    total = hours * 60 + minutes
+    return total or None
 
 
 def _performance_status(kopis_status: str) -> str:
