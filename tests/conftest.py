@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app import models  # noqa: F401
 from app.core.config import get_settings
 from app.db.base import Base
-from app.db.session import get_db
+from app.db.session import get_db, get_session_factory
 from app.main import app
 
 
@@ -69,6 +69,7 @@ def client(test_engine: Engine) -> Generator[TestClient, None, None]:
             yield session
 
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_session_factory] = lambda: testing_session
     with TestClient(app) as test_client:
         yield test_client
 

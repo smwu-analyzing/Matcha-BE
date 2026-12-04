@@ -116,13 +116,14 @@ class KopisClient:
         candidate_limit: int = 20,
         artist_aliases: dict[str, list[str]] | None = None,
     ) -> KopisPerformanceSearchResponse:
+        scan_size = min(size, candidate_limit)
         response = await self._get(
             "/pblprfr",
             params={
                 "stdate": date_from.strftime("%Y%m%d"),
                 "eddate": date_to.strftime("%Y%m%d"),
                 "cpage": page,
-                "rows": candidate_limit,
+                "rows": scan_size,
                 "shcate": "CCCD",
                 "prfstate": "02",
             },
@@ -130,7 +131,7 @@ class KopisClient:
         root = self._parse_xml(response)
         candidates = [
             self._parse_search_item(item) for item in root.findall(".//db")
-        ]
+        ][:scan_size]
         aliases = self._resolve_artist_aliases(query, artist_aliases or {})
         semaphore = asyncio.Semaphore(self.detail_concurrency)
 
@@ -146,9 +147,10 @@ class KopisClient:
             for candidate, detail in zip(candidates, details, strict=True)
             if candidate.genre == "대중음악"
             and candidate.status == "공연중"
+            and detail.status == "공연중"
             and self._cast_matches_artist(detail.cast, aliases)
-        ][:size]
-        has_next = len(candidates) == candidate_limit
+        ]
+        has_next = len(candidates) == scan_size
         return KopisPerformanceSearchResponse(
             items=items,
             meta=KopisPerformanceSearchMetaResponse(

@@ -1,15 +1,17 @@
 from datetime import date, datetime, timedelta
 from functools import lru_cache
+from secrets import compare_digest
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Query, Response, status
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, Depends, Header, Query, Response, status
+from sqlalchemy.orm import Session, sessionmaker
+from starlette.concurrency import run_in_threadpool
 
 from app.clients.kopis import KopisClient
 from app.core.config import Settings, get_settings
 from app.core.exceptions import APIError
-from app.db.session import get_db
+from app.db.session import get_db, get_session_factory
 from app.schemas.catalog import PerformanceListResponse, PerformanceResponse
 from app.schemas.error import ErrorResponse
 from app.schemas.kopis import (
@@ -17,7 +19,7 @@ from app.schemas.kopis import (
     KopisPerformanceSearchResponse,
 )
 from app.services.catalog import get_performance, list_performances
-from app.services.kopis_import import import_kopis_performance
+from app.services.kopis_import import import_kopis_performance_with_session
 
 router = APIRouter()
 SEOUL = ZoneInfo("Asia/Seoul")
@@ -57,6 +59,30 @@ def get_kopis_client(
 
 def get_service_date() -> date:
     return datetime.now(SEOUL).date()
+
+
+def require_kopis_import_authorization(
+    settings: Annotated[Settings, Depends(get_settings)],
+    provided_key: Annotated[
+        str | None,
+        Header(alias="X-KOPIS-Import-Key"),
+    ] = None,
+) -> None:
+    configured_key = settings.kopis_import_api_key
+    if not configured_key:
+        raise APIError(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            code="KOPIS_IMPORT_AUTH_NOT_CONFIGURED",
+            message="KOPIS 공연 가져오기 인증이 설정되지 않았습니다.",
+            details={},
+        )
+    if provided_key is None or not compare_digest(provided_key, configured_key):
+        raise APIError(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            code="KOPIS_IMPORT_UNAUTHORIZED",
+            message="KOPIS 공연 가져오기 권한이 없습니다.",
+            details={},
+        )
 
 
 @router.get("", response_model=PerformanceListResponse, summary="공연 회차 목록 조회")
@@ -142,6 +168,7 @@ async def search_kopis_performances(
     "/import",
     response_model=PerformanceResponse,
     responses={
+        status.HTTP_401_UNAUTHORIZED: {"model": ErrorResponse},
         status.HTTP_404_NOT_FOUND: {"model": ErrorResponse},
         status.HTTP_422_UNPROCESSABLE_CONTENT: {"model": ErrorResponse},
         status.HTTP_502_BAD_GATEWAY: {"model": ErrorResponse},
@@ -154,15 +181,20 @@ async def import_performance_from_kopis(
     payload: KopisPerformanceImportRequest,
     response: Response,
     client: Annotated[KopisClient, Depends(get_kopis_client)],
-    db: Session = Depends(get_db),
+    _: Annotated[None, Depends(require_kopis_import_authorization)],
+    session_factory: Annotated[
+        sessionmaker[Session],
+        Depends(get_session_factory),
+    ],
 ) -> PerformanceResponse:
     performance_detail = await client.get_performance(
         payload.kopis_id,
         use_cache=False,
     )
     venue_detail = await client.get_venue(performance_detail.venue_id)
-    imported, created = import_kopis_performance(
-        db,
+    imported, created = await run_in_threadpool(
+        import_kopis_performance_with_session,
+        session_factory,
         request=payload,
         performance_detail=performance_detail,
         venue_detail=venue_detail,

@@ -13,12 +13,19 @@ from app.core.config import Settings, get_settings
 from app.main import app
 from app.models import DataSourceRecord, Performance, Venue
 
+IMPORT_HEADERS = {"X-KOPIS-Import-Key": "test-import-key"}
+
 
 @pytest.fixture(autouse=True)
 def fixed_service_date() -> Generator[None, None, None]:
     app.dependency_overrides[get_service_date] = lambda: date(2026, 12, 1)
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        _env_file=None,
+        kopis_import_api_key="test-import-key",
+    )
     yield
     app.dependency_overrides.pop(get_service_date, None)
+    app.dependency_overrides.pop(get_settings, None)
 
 
 SEARCH_XML = """<?xml version="1.0" encoding="UTF-8"?>
@@ -240,6 +247,61 @@ def test_search_kopis_performances_by_artist_uses_aliases_and_detail_cache(
     assert request_counts == {"list": 2, "detail": 3}
 
 
+def test_artist_search_preserves_matches_when_size_is_below_candidate_limit(
+    client: TestClient,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/pblprfr"):
+            assert request.url.params["rows"] == "1"
+            page = int(request.url.params["cpage"])
+            kopis_id = f"PF-PAGE-{page}"
+            content = f"""<dbs><db><mt20id>{kopis_id}</mt20id>
+            <prfnm>아이브 공연 {page}</prfnm>
+            <prfpdfrom>2026.12.01</prfpdfrom>
+            <prfpdto>2026.12.31</prfpdto><fcltynm>샘플 공연장</fcltynm>
+            <genrenm>대중음악</genrenm><prfstate>공연중</prfstate>
+            </db></dbs>""".encode()
+            return httpx.Response(200, content=content)
+
+        kopis_id = request.url.path.rsplit("/", maxsplit=1)[-1]
+        return httpx.Response(
+            200,
+            content=_artist_detail_xml(kopis_id, cast="IVE"),
+        )
+
+    kopis_client = _mock_client(httpx.MockTransport(handler))
+    app.dependency_overrides[get_kopis_client] = lambda: kopis_client
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        _env_file=None,
+        kopis_import_api_key="test-import-key",
+        kopis_artist_search_candidate_limit=3,
+        kopis_artist_aliases={"아이브": ["IVE"]},
+    )
+
+    responses = [
+        client.get(
+            "/api/v1/performances/search",
+            params={
+                "query": "아이브",
+                "search_by": "artist",
+                "page": page,
+                "size": 1,
+            },
+        )
+        for page in (1, 2, 3)
+    ]
+
+    assert all(response.status_code == 200 for response in responses)
+    assert [
+        response.json()["items"][0]["kopis_id"] for response in responses
+    ] == ["PF-PAGE-1", "PF-PAGE-2", "PF-PAGE-3"]
+    assert all(response.json()["meta"]["has_next"] for response in responses)
+    assert all(
+        response.json()["meta"]["scanned_count"] == 1
+        for response in responses
+    )
+
+
 def test_search_kopis_performances_hides_date_query_parameters() -> None:
     parameters = app.openapi()["paths"]["/api/v1/performances/search"]["get"][
         "parameters"
@@ -415,8 +477,16 @@ def test_import_kopis_performance_is_idempotent(
         "show_sequence": 1,
     }
 
-    first = client.post("/api/v1/performances/import", json=payload)
-    second = client.post("/api/v1/performances/import", json=payload)
+    first = client.post(
+        "/api/v1/performances/import",
+        json=payload,
+        headers=IMPORT_HEADERS,
+    )
+    second = client.post(
+        "/api/v1/performances/import",
+        json=payload,
+        headers=IMPORT_HEADERS,
+    )
 
     assert first.status_code == 201
     assert second.status_code == 200
@@ -440,6 +510,44 @@ def test_import_kopis_performance_is_idempotent(
     assert source_types == {"performance", "venue"}
 
 
+def test_import_kopis_performance_requires_operator_key(
+    client: TestClient,
+) -> None:
+    response = client.post(
+        "/api/v1/performances/import",
+        json={
+            "kopis_id": "PF123456",
+            "artist_name": "샘플 아이돌",
+            "scheduled_start_at": "2026-12-10T19:00:00+09:00",
+        },
+    )
+
+    assert response.status_code == 401
+    assert response.json()["code"] == "KOPIS_IMPORT_UNAUTHORIZED"
+
+
+def test_import_kopis_performance_requires_server_auth_configuration(
+    client: TestClient,
+) -> None:
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        _env_file=None,
+        kopis_import_api_key="",
+    )
+
+    response = client.post(
+        "/api/v1/performances/import",
+        json={
+            "kopis_id": "PF123456",
+            "artist_name": "샘플 아이돌",
+            "scheduled_start_at": "2026-12-10T19:00:00+09:00",
+        },
+        headers=IMPORT_HEADERS,
+    )
+
+    assert response.status_code == 503
+    assert response.json()["code"] == "KOPIS_IMPORT_AUTH_NOT_CONFIGURED"
+
+
 def test_import_kopis_performance_rejects_session_outside_period(
     client: TestClient,
     db_session: Session,
@@ -455,6 +563,7 @@ def test_import_kopis_performance_rejects_session_outside_period(
             "artist_name": "샘플 아이돌",
             "scheduled_start_at": "2026-12-12T19:00:00+09:00",
         },
+        headers=IMPORT_HEADERS,
     )
 
     assert response.status_code == 422
@@ -471,6 +580,7 @@ def test_import_kopis_performance_requires_timezone(client: TestClient) -> None:
             "artist_name": "샘플 아이돌",
             "scheduled_start_at": "2026-12-10T19:00:00",
         },
+        headers=IMPORT_HEADERS,
     )
 
     assert response.status_code == 422

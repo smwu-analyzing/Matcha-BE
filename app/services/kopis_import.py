@@ -7,7 +7,7 @@ from fastapi import status
 from geoalchemy2.elements import WKTElement
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.clients.kopis import KopisPerformanceDetail, KopisVenueDetail
 from app.core.exceptions import APIError
@@ -57,6 +57,22 @@ def import_kopis_performance(
         # initial lookup. Retry once so the second request updates that row.
         db.rollback()
         return _persist_kopis_performance(
+            db,
+            request=request,
+            performance_detail=performance_detail,
+            venue_detail=venue_detail,
+        )
+
+
+def import_kopis_performance_with_session(
+    session_factory: sessionmaker[Session],
+    *,
+    request: KopisPerformanceImportRequest,
+    performance_detail: KopisPerformanceDetail,
+    venue_detail: KopisVenueDetail,
+) -> tuple[PerformanceResponse, bool]:
+    with session_factory() as db:
+        return import_kopis_performance(
             db,
             request=request,
             performance_detail=performance_detail,
