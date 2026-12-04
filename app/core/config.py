@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     firebase_service_account_json: SecretStr | None = None
     notification_dispatch_batch_size: int = Field(default=100, ge=1, le=500)
     notification_retry_delay_seconds: int = Field(default=60, ge=1, le=3600)
+    notification_claim_timeout_seconds: int = Field(default=300, ge=30, le=3600)
     debug: bool = False
 
     def get_cors_allowed_origins(self) -> list[str]:

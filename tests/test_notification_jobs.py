@@ -14,6 +14,7 @@ from app.services.notification_jobs import (
     dispatch_due_notifications,
     schedule_notification,
 )
+from app.services.push_installations import register_push_installation
 
 
 class SuccessfulSender:
@@ -29,6 +30,58 @@ class RetrySender:
 
 class UnregisteredSender:
     def send(self, *, fid: str, job: NotificationJob) -> str:
+        raise NotificationTargetUnavailable("FCM_UNREGISTERED")
+
+
+class CountingSender:
+    def __init__(self) -> None:
+        self.job_ids: list[UUID] = []
+
+    def send(self, *, fid: str, job: NotificationJob) -> str:
+        self.job_ids.append(job.id)
+        return f"projects/matcha/messages/{job.id}"
+
+
+class CancellingSender(CountingSender):
+    def __init__(
+        self,
+        session_factory: sessionmaker[Session],
+        *,
+        deduplication_key: str,
+    ) -> None:
+        super().__init__()
+        self.session_factory = session_factory
+        self.deduplication_key = deduplication_key
+
+    def send(self, *, fid: str, job: NotificationJob) -> str:
+        if not self.job_ids:
+            with self.session_factory() as db:
+                assert cancel_notification(
+                    db,
+                    deduplication_key=self.deduplication_key,
+                )
+        return super().send(fid=fid, job=job)
+
+
+class ReplacingUnregisteredSender:
+    def __init__(
+        self,
+        session_factory: sessionmaker[Session],
+        *,
+        installation_id: UUID,
+        replacement_fid: str,
+    ) -> None:
+        self.session_factory = session_factory
+        self.installation_id = installation_id
+        self.replacement_fid = replacement_fid
+
+    def send(self, *, fid: str, job: NotificationJob) -> str:
+        with self.session_factory() as db:
+            register_push_installation(
+                db,
+                installation_id=self.installation_id,
+                fid=self.replacement_fid,
+            )
         raise NotificationTargetUnavailable("FCM_UNREGISTERED")
 
 
@@ -237,3 +290,139 @@ def test_dispatch_due_notification_disables_unregistered_target(
     assert summary.failed == 1
     assert failed_job is not None and failed_job.status == "failed"
     assert installation is not None and installation.active is False
+
+
+def test_dispatch_rechecks_preference_before_delivery(
+    client: TestClient, db_session: Session, test_engine: Engine
+) -> None:
+    installation_id = uuid4()
+    _register(client, installation_id)
+    now = datetime(2026, 12, 5, 13, 0, tzinfo=UTC)
+    job = _schedule_due_job(
+        db_session,
+        installation_id=installation_id,
+        now=now,
+        key="recommendation-disabled-after-schedule:exit",
+    )
+    client.put(
+        f"/api/v1/notification-preferences/{installation_id}",
+        json={"exit_notification_enabled": False},
+    )
+    sender = CountingSender()
+
+    summary = dispatch_due_notifications(
+        sessionmaker(bind=test_engine, expire_on_commit=False),
+        sender=sender,
+        now=now,
+    )
+
+    db_session.expire_all()
+    cancelled_job = db_session.get(NotificationJob, job.id)
+    assert summary.cancelled == 1
+    assert sender.job_ids == []
+    assert cancelled_job is not None
+    assert cancelled_job.status == "cancelled"
+    assert cancelled_job.last_error_code == "NOTIFICATION_PREFERENCE_DISABLED"
+
+
+def test_dispatch_releases_batch_locks_before_external_delivery(
+    client: TestClient, db_session: Session, test_engine: Engine
+) -> None:
+    installation_id = uuid4()
+    _register(client, installation_id)
+    now = datetime(2026, 12, 5, 13, 0, tzinfo=UTC)
+    first = _schedule_due_job(
+        db_session,
+        installation_id=installation_id,
+        now=now,
+        key="recommendation-batch-first:exit",
+    )
+    second = _schedule_due_job(
+        db_session,
+        installation_id=installation_id,
+        now=now,
+        key="recommendation-batch-second:exit",
+    )
+    factory = sessionmaker(bind=test_engine, expire_on_commit=False)
+    sender = CancellingSender(
+        factory,
+        deduplication_key=second.deduplication_key,
+    )
+
+    summary = dispatch_due_notifications(factory, sender=sender, now=now)
+
+    db_session.expire_all()
+    assert summary.sent == 1
+    assert summary.cancelled == 1
+    assert sender.job_ids == [first.id]
+    assert db_session.get(NotificationJob, second.id).status == "cancelled"
+
+
+def test_dispatch_recovers_abandoned_claim(
+    client: TestClient, db_session: Session, test_engine: Engine
+) -> None:
+    installation_id = uuid4()
+    _register(client, installation_id)
+    now = datetime(2026, 12, 5, 13, 0, tzinfo=UTC)
+    job = _schedule_due_job(
+        db_session,
+        installation_id=installation_id,
+        now=now,
+        key="recommendation-abandoned:exit",
+    )
+    job.status = "processing"
+    job.claim_token = uuid4()
+    job.claimed_at = now - timedelta(minutes=10)
+    db_session.commit()
+
+    summary = dispatch_due_notifications(
+        sessionmaker(bind=test_engine, expire_on_commit=False),
+        sender=SuccessfulSender(),
+        now=now,
+        claim_timeout_seconds=300,
+    )
+
+    db_session.expire_all()
+    recovered_job = db_session.get(NotificationJob, job.id)
+    assert summary.sent == 1
+    assert recovered_job is not None and recovered_job.status == "sent"
+    assert recovered_job.attempt_count == 1
+    assert recovered_job.claim_token is None
+    assert recovered_job.claimed_at is None
+
+
+def test_unregistered_delivery_does_not_deactivate_replacement_fid(
+    client: TestClient, db_session: Session, test_engine: Engine
+) -> None:
+    installation_id = uuid4()
+    _register(client, installation_id)
+    now = datetime(2026, 12, 5, 13, 0, tzinfo=UTC)
+    _schedule_due_job(
+        db_session,
+        installation_id=installation_id,
+        now=now,
+        key="recommendation-fid-race:exit",
+    )
+    factory = sessionmaker(bind=test_engine, expire_on_commit=False)
+    replacement_fid = "firebase-installation-id-replacement"
+
+    summary = dispatch_due_notifications(
+        factory,
+        sender=ReplacingUnregisteredSender(
+            factory,
+            installation_id=installation_id,
+            replacement_fid=replacement_fid,
+        ),
+        now=now,
+    )
+
+    db_session.expire_all()
+    installation = db_session.scalar(
+        select(PushInstallation).where(
+            PushInstallation.installation_id == installation_id
+        )
+    )
+    assert summary.failed == 1
+    assert installation is not None
+    assert installation.fcm_fid == replacement_fid
+    assert installation.active is True

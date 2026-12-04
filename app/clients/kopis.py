@@ -49,6 +49,8 @@ class KopisVenueDetail:
 
 class KopisClient:
     _PROVIDER: Final[str] = "kopis"
+    _PERFORMANCE_SEARCH_SCAN_SIZE: Final[int] = 100
+    _PERFORMANCE_SEARCH_MAX_PROVIDER_PAGES: Final[int] = 10
 
     def __init__(
         self,
@@ -89,29 +91,52 @@ class KopisClient:
         performance_status: str = "ongoing",
         provider_status: str = "02",
     ) -> KopisPerformanceSearchResponse:
-        scan_size = 100
-        response = await self._get(
-            "/pblprfr",
-            params={
-                "stdate": date_from.strftime("%Y%m%d"),
-                "eddate": date_to.strftime("%Y%m%d"),
-                "cpage": page,
-                "rows": scan_size,
-                "prfstate": provider_status,
-            },
-        )
-        root = self._parse_xml(response)
-        candidates = [
-            self._parse_search_item(item) for item in root.findall(".//db")
-        ][:scan_size]
         normalized_query = self._normalize_artist_name(query)
-        items = [
-            item
-            for item in candidates
-            if normalized_query
-            in self._normalize_artist_name(item.concert_name)
-        ][:size]
-        has_next = len(candidates) == scan_size
+        result_start = (page - 1) * size
+        result_end = result_start + size
+        matches: list[KopisPerformanceSearchItemResponse] = []
+        scanned_count = 0
+        provider_has_next = True
+        provider_page = 1
+
+        while (
+            provider_has_next
+            and provider_page <= self._PERFORMANCE_SEARCH_MAX_PROVIDER_PAGES
+            and len(matches) <= result_end
+        ):
+            response = await self._get(
+                "/pblprfr",
+                params={
+                    "stdate": date_from.strftime("%Y%m%d"),
+                    "eddate": date_to.strftime("%Y%m%d"),
+                    "cpage": provider_page,
+                    "rows": self._PERFORMANCE_SEARCH_SCAN_SIZE,
+                    "prfstate": provider_status,
+                },
+            )
+            root = self._parse_xml(response)
+            candidates = [
+                self._parse_search_item(item)
+                for item in root.findall(".//db")
+            ][: self._PERFORMANCE_SEARCH_SCAN_SIZE]
+            scanned_count += len(candidates)
+            matches.extend(
+                item
+                for item in candidates
+                if normalized_query
+                in self._normalize_artist_name(item.concert_name)
+            )
+            provider_has_next = (
+                len(candidates) == self._PERFORMANCE_SEARCH_SCAN_SIZE
+            )
+            provider_page += 1
+
+        items = matches[result_start:result_end]
+        has_next = len(matches) > result_end
+        partial = provider_has_next and (
+            provider_page > self._PERFORMANCE_SEARCH_MAX_PROVIDER_PAGES
+            or len(matches) > result_end
+        )
         return KopisPerformanceSearchResponse(
             items=items,
             meta=KopisPerformanceSearchMetaResponse(
@@ -122,8 +147,8 @@ class KopisClient:
                 has_next=has_next,
                 search_by="performance",
                 status=performance_status,
-                scanned_count=len(candidates),
-                partial=has_next,
+                scanned_count=scanned_count,
+                partial=partial,
             ),
         )
 

@@ -24,7 +24,8 @@ class NotificationJob(Base):
             name="ck_notification_jobs_type",
         ),
         CheckConstraint(
-            "status IN ('pending', 'retry', 'sent', 'cancelled', 'failed')",
+            "status IN ('pending', 'retry', 'processing', 'sent', "
+            "'cancelled', 'failed')",
             name="ck_notification_jobs_status",
         ),
         CheckConstraint(
@@ -37,6 +38,7 @@ class NotificationJob(Base):
             "scheduled_at",
             "next_attempt_at",
         ),
+        Index("ix_notification_jobs_claimed_at", "claimed_at"),
     )
 
     id: Mapped[UUID] = mapped_column(
@@ -65,6 +67,12 @@ class NotificationJob(Base):
         SmallInteger, nullable=False, default=3, server_default="3"
     )
     next_attempt_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    claim_token: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), nullable=True
+    )
+    claimed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
     provider_message_id: Mapped[str | None] = mapped_column(

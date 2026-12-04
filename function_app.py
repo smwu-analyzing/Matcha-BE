@@ -34,6 +34,7 @@ def dispatch_notifications(timer: func.TimerRequest) -> None:
         now=datetime.now(UTC),
         batch_size=settings.notification_dispatch_batch_size,
         retry_delay_seconds=settings.notification_retry_delay_seconds,
+        claim_timeout_seconds=settings.notification_claim_timeout_seconds,
     )
     logging.info(
         "Notification dispatch completed: sent=%d retried=%d failed=%d cancelled=%d",

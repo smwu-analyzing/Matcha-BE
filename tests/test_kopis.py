@@ -173,7 +173,7 @@ def test_search_kopis_performances_returns_normalized_items(
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.params["stdate"] == "20261201"
         assert request.url.params["eddate"] == "20261230"
-        assert request.url.params["cpage"] == "2"
+        assert request.url.params["cpage"] == "1"
         assert request.url.params["rows"] == "100"
         assert "shprfnm" not in request.url.params
         assert request.url.params["prfstate"] == "02"
@@ -186,7 +186,7 @@ def test_search_kopis_performances_returns_normalized_items(
         "/api/v1/performances/search",
         params={
             "query": " 샘플 아이돌 ",
-            "page": 2,
+            "page": 1,
             "size": 5,
         },
     )
@@ -208,7 +208,7 @@ def test_search_kopis_performances_returns_normalized_items(
         "meta": {
             "date_from": "2026-12-01",
             "date_to": "2026-12-30",
-            "page": 2,
+            "page": 1,
             "size": 5,
             "has_next": False,
             "search_by": "performance",
@@ -247,6 +247,54 @@ def test_performance_search_supports_partial_and_case_insensitive_queries(
 
     assert response.status_code == 200
     assert response.json()["items"][0]["concert_name"] == concert_name
+
+
+def test_performance_search_preserves_overflow_matches_for_next_page(
+    client: TestClient,
+) -> None:
+    items = "".join(
+        f"""<db><mt20id>PF-{index:02d}</mt20id>
+        <prfnm>IVE WORLD TOUR {index:02d}</prfnm>
+        <prfpdfrom>2026.12.01</prfpdfrom>
+        <prfpdto>2026.12.31</prfpdto>
+        <fcltynm>샘플 공연장</fcltynm>
+        <genrenm>대중음악</genrenm><prfstate>공연중</prfstate></db>"""
+        for index in range(30)
+    )
+    response_xml = f"<dbs>{items}</dbs>".encode()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.params["cpage"] == "1"
+        assert request.url.params["rows"] == "100"
+        return httpx.Response(200, content=response_xml)
+
+    kopis_client = _mock_client(httpx.MockTransport(handler))
+    app.dependency_overrides[get_kopis_client] = lambda: kopis_client
+    params = {
+        "query": "world tour",
+        "search_by": "performance",
+        "size": 20,
+    }
+
+    first = client.get(
+        "/api/v1/performances/search",
+        params={**params, "page": 1},
+    )
+    second = client.get(
+        "/api/v1/performances/search",
+        params={**params, "page": 2},
+    )
+
+    assert [item["kopis_id"] for item in first.json()["items"]] == [
+        f"PF-{index:02d}" for index in range(20)
+    ]
+    assert [item["kopis_id"] for item in second.json()["items"]] == [
+        f"PF-{index:02d}" for index in range(20, 30)
+    ]
+    assert first.json()["meta"]["has_next"] is True
+    assert second.json()["meta"]["has_next"] is False
+    assert first.json()["meta"]["partial"] is False
+    assert second.json()["meta"]["partial"] is False
 
 
 def test_search_kopis_performances_supports_upcoming_status(
