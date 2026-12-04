@@ -16,6 +16,14 @@ uv sync --dev
 
 환경변수는 프로젝트 루트의 `.env`에 직접 설정합니다. `.env`와 `.env.*` 파일은
 민감정보 보호를 위해 Git에서 추적하지 않습니다.
+
+브라우저에서 API를 호출할 프론트엔드 Origin은 쉼표로 구분합니다. 운영 배포에는
+와일드카드(`*`) 대신 실제 주소만 지정합니다.
+
+```dotenv
+CORS_ALLOWED_ORIGINS=http://localhost:5173,https://smwu-matcha.vercel.app
+```
+
 카카오 장소 검색을 사용하려면 카카오 디벨로퍼스의 REST API 키를
 `KAKAO_REST_API_KEY`에 설정해야 합니다.
 새 카카오 앱은 앱 관리 페이지의 **카카오맵 > 사용 설정**에서 상태를
@@ -123,6 +131,89 @@ X-KOPIS-Import-Key: {운영자 키}
 ```bash
 uv run pytest
 ```
+
+## Azure Container Apps deployment
+
+배포 대상은 `smu-team2` 리소스 그룹의 `Korea Central` 리전이다. 아래 명령은
+Container Registry, Container Apps 환경과 앱을 만들 수 있으므로 팀 구독의 리소스
+생성 권한과 비용 정책을 먼저 확인한다.
+
+### 1. Azure PostgreSQL 준비
+
+Azure Database for PostgreSQL Flexible Server 17과 `matcha` 데이터베이스를 만든다.
+서버 매개 변수 `azure.extensions`에서 `POSTGIS`를 허용한 후 TLS 연결 문자열을
+준비한다.
+
+```dotenv
+DATABASE_URL=postgresql+psycopg://<user>:<url-encoded-password>@<server>.postgres.database.azure.com:5432/matcha?sslmode=require
+```
+
+로컬에서 최초 마이그레이션을 실행할 때만 현재 공인 IP를 DB 방화벽에 허용하고,
+작업 후 규칙을 제거한다.
+
+```bash
+DATABASE_URL='<azure-database-url>' uv run alembic upgrade head
+```
+
+PowerShell에서는 현재 세션에 환경변수를 설정한 뒤 실행한다.
+
+```powershell
+$env:DATABASE_URL = '<azure-database-url>'
+uv run alembic upgrade head
+Remove-Item Env:DATABASE_URL
+```
+
+### 2. 컨테이너 앱 생성
+
+Azure CLI와 Container Apps 확장을 설치하고 팀 테넌트에 로그인한다.
+
+```powershell
+az login --tenant dscpu.onmicrosoft.com
+az account set --subscription '<team-subscription-id>'
+az extension add --name containerapp --upgrade
+```
+
+프로젝트 루트에서 이미지를 빌드하고 외부 HTTPS ingress가 있는 앱을 만든다.
+
+```powershell
+az containerapp up --name matcha-api-dev --resource-group smu-team2 --location koreacentral --environment matcha-dev-env --source . --ingress external --env-vars 'DEBUG=false' 'CORS_ALLOWED_ORIGINS=http://localhost:5173,https://smwu-matcha.vercel.app'
+```
+
+Dockerfile의 `EXPOSE 8000`을 기준으로 ingress 대상 포트가 설정된다.
+
+KOPIS 상세 캐시는 프로세스 메모리에 있으므로 공용 캐시를 도입하기 전까지 최대
+replica를 1로 제한한다. Swagger 응답의 콜드 스타트를 피하려면 최소 replica도 1로
+설정한다.
+
+```powershell
+az containerapp update --name matcha-api-dev --resource-group smu-team2 --min-replicas 1 --max-replicas 1
+```
+
+### 3. 설정과 비밀값 주입
+
+`DATABASE_URL`, `KAKAO_REST_API_KEY`, `KOPIS_API_KEY`,
+`KOPIS_IMPORT_API_KEY`는 Container Apps의 **Secrets**에 등록하고, 같은 이름의
+환경변수가 해당 secret을 참조하게 설정한다. 비밀값을 문서, Git 또는 명령 기록에
+남기지 않는다. 비밀값이 아닌 설정은 다음과 같이 적용한다.
+
+```powershell
+az containerapp update --name matcha-api-dev --resource-group smu-team2 --set-env-vars 'DEBUG=false' 'CORS_ALLOWED_ORIGINS=http://localhost:5173,https://smwu-matcha.vercel.app'
+```
+
+Azure Portal에서는 Container App의 **Settings > Secrets**에서 비밀값을 만든 뒤
+**Containers > Environment variables**에서 `secretref`로 연결할 수 있다.
+
+### 4. 배포 확인과 프론트 전달
+
+```text
+https://<container-app-fqdn>/api/v1/health
+https://<container-app-fqdn>/docs
+https://<container-app-fqdn>/openapi.json
+```
+
+헬스체크, Swagger UI와 실제 카카오·KOPIS 요청을 확인한 뒤 `/docs`와
+`/openapi.json` 주소를 프론트엔드 팀에 전달한다. 운영자용
+`KOPIS_IMPORT_API_KEY`는 공유하지 않는다.
 
 ## Project structure
 

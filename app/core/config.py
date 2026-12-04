@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     app_name: str = "Matcha API"
     app_version: str = "0.1.0"
     api_v1_prefix: str = "/api/v1"
+    cors_allowed_origins: str = ""
     database_url: str = (
         "postgresql+psycopg://matcha:matcha@127.0.0.1:5432/matcha"
     )
@@ -33,6 +34,15 @@ class Settings(BaseSettings):
     kopis_artist_detail_concurrency: int = Field(default=5, ge=1, le=20)
     kopis_artist_aliases: dict[str, list[str]] = Field(default_factory=dict)
     debug: bool = False
+
+    def get_cors_allowed_origins(self) -> list[str]:
+        """Return unique browser origins configured as a comma-separated value."""
+        origins: list[str] = []
+        for value in self.cors_allowed_origins.split(","):
+            origin = value.strip().rstrip("/")
+            if origin and origin not in origins:
+                origins.append(origin)
+        return origins
 
 
 @lru_cache
