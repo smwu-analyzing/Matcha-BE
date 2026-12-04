@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Depends, status
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Path, status
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import APIError
@@ -13,10 +15,23 @@ router = APIRouter()
 @router.get(
     "/{venue_id}",
     response_model=VenueDetailResponse,
-    responses={status.HTTP_404_NOT_FOUND: {"model": ErrorResponse}},
+    responses={
+        status.HTTP_404_NOT_FOUND: {
+            "model": ErrorResponse,
+            "description": "해당 내부 공연장을 찾을 수 없음",
+        }
+    },
     summary="공연장 상세 조회",
+    description=(
+        "내부 식별자로 공연장 주소, 좌표, KOPIS 식별자와 기본 퇴장 소요시간을 "
+        "조회합니다. 내부 퇴장 설정 원문은 반환하지 않습니다."
+    ),
+    response_description="공연장 상세 정보",
 )
-def read_venue(venue_id: int, db: Session = Depends(get_db)) -> VenueDetailResponse:
+def read_venue(
+    venue_id: Annotated[int, Path(description="내부 공연장 식별자")],
+    db: Session = Depends(get_db),
+) -> VenueDetailResponse:
     venue = get_venue(db, venue_id)
     if venue is None:
         raise APIError(

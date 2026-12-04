@@ -32,10 +32,28 @@ class KopisPerformanceSearchResponse(BaseModel):
 
 
 class KopisPerformanceImportRequest(BaseModel):
-    kopis_id: str = Field(min_length=1, max_length=50)
-    artist_name: str = Field(min_length=1, max_length=100)
-    scheduled_start_at: datetime
-    show_sequence: int | None = Field(default=None, ge=1)
+    kopis_id: str = Field(
+        min_length=1,
+        max_length=50,
+        description="KOPIS 공연 식별자",
+        examples=["PF123456"],
+    )
+    artist_name: str = Field(
+        min_length=1,
+        max_length=100,
+        description="내부 공연 회차에 저장할 아티스트명",
+        examples=["샘플 아이돌"],
+    )
+    scheduled_start_at: datetime = Field(
+        description="가져올 회차의 시작 시각. 시간대 오프셋 필수",
+        examples=["2026-12-10T19:00:00+09:00"],
+    )
+    show_sequence: int | None = Field(
+        default=None,
+        ge=1,
+        description="같은 날짜에 여러 회차가 있을 때의 회차 번호",
+        examples=[1],
+    )
 
     @field_validator("kopis_id", "artist_name")
     @classmethod

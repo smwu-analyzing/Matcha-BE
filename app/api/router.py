@@ -3,11 +3,11 @@ from fastapi import APIRouter
 from app.api.routes import health, performances, places, venues
 
 api_router = APIRouter()
-api_router.include_router(health.router, prefix="/health", tags=["health"])
+api_router.include_router(health.router, prefix="/health", tags=["상태"])
 api_router.include_router(
     performances.router,
     prefix="/performances",
-    tags=["performances"],
+    tags=["공연"],
 )
-api_router.include_router(venues.router, prefix="/venues", tags=["venues"])
-api_router.include_router(places.router, prefix="/places", tags=["places"])
+api_router.include_router(venues.router, prefix="/venues", tags=["공연장"])
+api_router.include_router(places.router, prefix="/places", tags=["장소"])
