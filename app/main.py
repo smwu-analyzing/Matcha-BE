@@ -1,3 +1,6 @@
+from contextlib import asynccontextmanager
+from pathlib import Path
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -7,13 +10,26 @@ from app.api.routes.health import router as health_router
 from app.core.config import get_settings
 from app.core.exceptions import APIError
 from app.schemas.error import ErrorResponse
+from matcha_ai.inference import load_model
+
+MODEL_PATH = Path(__file__).resolve().parents[1] / "matcha_model.joblib"
+
+
+@asynccontextmanager
+async def lifespan(application: FastAPI):
+    application.state.end_time_model = load_model(MODEL_PATH)
+    yield
+    application.state.end_time_model = None
+
 
 API_DESCRIPTION = """
 Matcha 서비스의 공개 API입니다.
 
 - 모든 서비스 API는 `/api/v1` 아래에 제공됩니다.
 - 날짜와 시각은 ISO 8601 형식을 사용하며, 시각 입력에는 시간대 오프셋이 필요합니다.
-- 아직 구현되지 않은 종료 시각 예측, 막차 경로 및 알림 API는 이 문서에 노출하지 않습니다.
+- KOPIS 공연 가져오기 API는 운영자 전용입니다.
+- 공연 상세 조회(`/performances/{performance_id}`)에 투어 정보 쿼리값을 전달하면 내부 AI 모델이 종료·퇴장 예상 시각을 함께 계산합니다. 별도의 AI 예측 API는 제공하지 않습니다.
+AI 퇴장 예상 시각 기반 미래 자동차 경로는 카카오모빌리티 API로 조회합니다. 대중교통·막차 조회는 별도 교통 API 연동이 필요합니다.
 """.strip()
 
 OPENAPI_TAGS = [
@@ -36,6 +52,7 @@ def create_app() -> FastAPI:
         description=API_DESCRIPTION,
         openapi_tags=OPENAPI_TAGS,
         debug=settings.debug,
+        lifespan=lifespan,
     )
 
     cors_allowed_origins = settings.get_cors_allowed_origins()
