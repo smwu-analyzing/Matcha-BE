@@ -32,6 +32,7 @@ def _cached_kopis_client(
     timeout_seconds: float,
     cache_ttl_seconds: float,
     cache_max_entries: int,
+    upcoming_cache_ttl_seconds: float,
     detail_concurrency: int,
 ) -> KopisClient:
     return KopisClient(
@@ -40,6 +41,7 @@ def _cached_kopis_client(
         timeout_seconds=timeout_seconds,
         detail_cache_ttl_seconds=cache_ttl_seconds,
         detail_cache_max_entries=cache_max_entries,
+        upcoming_cache_ttl_seconds=upcoming_cache_ttl_seconds,
         detail_concurrency=detail_concurrency,
     )
 
@@ -53,6 +55,7 @@ def get_kopis_client(
         settings.kopis_api_timeout_seconds,
         settings.kopis_detail_cache_ttl_seconds,
         settings.kopis_detail_cache_max_entries,
+        settings.kopis_upcoming_cache_ttl_seconds,
         settings.kopis_artist_detail_concurrency,
     )
 

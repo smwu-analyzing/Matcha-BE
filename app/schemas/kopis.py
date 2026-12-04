@@ -31,6 +31,18 @@ class KopisPerformanceSearchResponse(BaseModel):
     meta: KopisPerformanceSearchMetaResponse
 
 
+class KopisUpcomingPerformanceMetaResponse(BaseModel):
+    date_from: date
+    date_to: date
+    limit: int
+    source: Literal["kopis"] = "kopis"
+
+
+class KopisUpcomingPerformanceResponse(BaseModel):
+    items: list[KopisPerformanceSearchItemResponse]
+    meta: KopisUpcomingPerformanceMetaResponse
+
+
 class KopisPerformanceImportRequest(BaseModel):
     kopis_id: str = Field(
         min_length=1,

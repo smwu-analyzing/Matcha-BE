@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     kopis_artist_search_candidate_limit: int = Field(default=20, ge=1, le=100)
     kopis_detail_cache_ttl_seconds: float = Field(default=1800.0, ge=0)
     kopis_detail_cache_max_entries: int = Field(default=500, ge=1)
+    kopis_upcoming_cache_ttl_seconds: float = Field(default=900.0, ge=0)
     kopis_artist_detail_concurrency: int = Field(default=5, ge=1, le=20)
     kopis_artist_aliases: dict[str, list[str]] = Field(default_factory=dict)
     debug: bool = False

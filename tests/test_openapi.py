@@ -10,6 +10,7 @@ def test_openapi_documents_current_api_contract(client: TestClient) -> None:
     assert [tag["name"] for tag in document["tags"]] == [
         "시스템",
         "상태",
+        "홈",
         "공연",
         "공연장",
         "장소",
@@ -19,6 +20,7 @@ def test_openapi_documents_current_api_contract(client: TestClient) -> None:
     assert set(paths) == {
         "/",
         "/api/v1/health",
+        "/api/v1/home/upcoming-performances",
         "/api/v1/performances",
         "/api/v1/performances/search",
         "/api/v1/performances/import",

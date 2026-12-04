@@ -1,9 +1,10 @@
 from fastapi import APIRouter
 
-from app.api.routes import health, performances, places, venues
+from app.api.routes import health, home, performances, places, venues
 
 api_router = APIRouter()
 api_router.include_router(health.router, prefix="/health", tags=["상태"])
+api_router.include_router(home.router, prefix="/home", tags=["홈"])
 api_router.include_router(
     performances.router,
     prefix="/performances",

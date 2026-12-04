@@ -15,6 +15,8 @@ from app.schemas.kopis import (
     KopisPerformanceSearchItemResponse,
     KopisPerformanceSearchMetaResponse,
     KopisPerformanceSearchResponse,
+    KopisUpcomingPerformanceMetaResponse,
+    KopisUpcomingPerformanceResponse,
 )
 
 
@@ -55,6 +57,7 @@ class KopisClient:
         timeout_seconds: float = 5.0,
         detail_cache_ttl_seconds: float = 1800.0,
         detail_cache_max_entries: int = 500,
+        upcoming_cache_ttl_seconds: float = 900.0,
         detail_concurrency: int = 5,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
@@ -63,11 +66,16 @@ class KopisClient:
         self.timeout_seconds = timeout_seconds
         self.detail_cache_ttl_seconds = detail_cache_ttl_seconds
         self.detail_cache_max_entries = detail_cache_max_entries
+        self.upcoming_cache_ttl_seconds = upcoming_cache_ttl_seconds
         self.detail_concurrency = detail_concurrency
         self.transport = transport
         self._detail_cache: OrderedDict[
             str, tuple[float, KopisPerformanceDetail]
         ] = OrderedDict()
+        self._upcoming_cache: dict[
+            tuple[date, date],
+            tuple[float, tuple[KopisPerformanceSearchItemResponse, ...]],
+        ] = {}
 
     async def search_performances(
         self,
@@ -103,6 +111,83 @@ class KopisClient:
                 scanned_count=len(items),
                 partial=False,
             ),
+        )
+
+    async def get_upcoming_performances(
+        self,
+        *,
+        date_from: date,
+        date_to: date,
+        limit: int,
+    ) -> KopisUpcomingPerformanceResponse:
+        upcoming = self._get_cached_upcoming(date_from, date_to)
+        if upcoming is None:
+            response = await self._get(
+                "/pblprfr",
+                params={
+                    "stdate": date_from.strftime("%Y%m%d"),
+                    "eddate": date_to.strftime("%Y%m%d"),
+                    "cpage": 1,
+                    "rows": 100,
+                    "shcate": "CCCD",
+                    "prfstate": "01",
+                },
+            )
+            root = self._parse_xml(response)
+            items = [
+                self._parse_search_item(item) for item in root.findall(".//db")
+            ]
+            upcoming = tuple(
+                sorted(
+                    (
+                        item
+                        for item in items
+                        if item.genre == "대중음악"
+                        and item.status == "공연예정"
+                    ),
+                    key=lambda item: (
+                        item.start_date,
+                        item.concert_name,
+                        item.kopis_id,
+                    ),
+                )
+            )
+            self._cache_upcoming(date_from, date_to, upcoming)
+        return KopisUpcomingPerformanceResponse(
+            items=list(upcoming[:limit]),
+            meta=KopisUpcomingPerformanceMetaResponse(
+                date_from=date_from,
+                date_to=date_to,
+                limit=limit,
+            ),
+        )
+
+    def _get_cached_upcoming(
+        self,
+        date_from: date,
+        date_to: date,
+    ) -> tuple[KopisPerformanceSearchItemResponse, ...] | None:
+        key = (date_from, date_to)
+        cached = self._upcoming_cache.get(key)
+        if cached is None:
+            return None
+        expires_at, items = cached
+        if expires_at <= monotonic():
+            self._upcoming_cache.pop(key, None)
+            return None
+        return items
+
+    def _cache_upcoming(
+        self,
+        date_from: date,
+        date_to: date,
+        items: tuple[KopisPerformanceSearchItemResponse, ...],
+    ) -> None:
+        if self.upcoming_cache_ttl_seconds <= 0:
+            return
+        self._upcoming_cache[(date_from, date_to)] = (
+            monotonic() + self.upcoming_cache_ttl_seconds,
+            items,
         )
 
     async def search_performances_by_artist(

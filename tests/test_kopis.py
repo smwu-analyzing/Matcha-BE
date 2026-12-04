@@ -43,6 +43,49 @@ SEARCH_XML = """<?xml version="1.0" encoding="UTF-8"?>
 </dbs>
 """
 
+UPCOMING_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<dbs>
+  <db>
+    <mt20id>PF-LATER</mt20id>
+    <prfnm>나중 공연</prfnm>
+    <prfpdfrom>2026.12.20</prfpdfrom>
+    <prfpdto>2026.12.20</prfpdto>
+    <fcltynm>나중 공연장</fcltynm>
+    <poster>https://example.com/later.jpg</poster>
+    <genrenm>대중음악</genrenm>
+    <prfstate>공연예정</prfstate>
+  </db>
+  <db>
+    <mt20id>PF-SOON</mt20id>
+    <prfnm>가까운 공연</prfnm>
+    <prfpdfrom>2026.12.05</prfpdfrom>
+    <prfpdto>2026.12.05</prfpdto>
+    <fcltynm>가까운 공연장</fcltynm>
+    <poster>https://example.com/soon.jpg</poster>
+    <genrenm>대중음악</genrenm>
+    <prfstate>공연예정</prfstate>
+  </db>
+  <db>
+    <mt20id>PF-CLASSIC</mt20id>
+    <prfnm>클래식 공연</prfnm>
+    <prfpdfrom>2026.12.02</prfpdfrom>
+    <prfpdto>2026.12.02</prfpdto>
+    <fcltynm>클래식 공연장</fcltynm>
+    <genrenm>서양음악(클래식)</genrenm>
+    <prfstate>공연예정</prfstate>
+  </db>
+  <db>
+    <mt20id>PF-ONGOING</mt20id>
+    <prfnm>공연중 공연</prfnm>
+    <prfpdfrom>2026.12.01</prfpdfrom>
+    <prfpdto>2026.12.10</prfpdto>
+    <fcltynm>공연중 공연장</fcltynm>
+    <genrenm>대중음악</genrenm>
+    <prfstate>공연중</prfstate>
+  </db>
+</dbs>
+"""
+
 PERFORMANCE_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <dbs>
   <db>
@@ -178,6 +221,64 @@ def test_search_kopis_performances_returns_normalized_items(
             "partial": False,
         },
     }
+
+
+def test_get_upcoming_performances_returns_nearest_scheduled_concerts(
+    client: TestClient,
+) -> None:
+    request_count = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal request_count
+        request_count += 1
+        assert request.url.params["stdate"] == "20261201"
+        assert request.url.params["eddate"] == "20261230"
+        assert request.url.params["cpage"] == "1"
+        assert request.url.params["rows"] == "100"
+        assert request.url.params["shcate"] == "CCCD"
+        assert request.url.params["prfstate"] == "01"
+        assert "shprfnm" not in request.url.params
+        return httpx.Response(200, content=UPCOMING_XML.encode())
+
+    kopis_client = _mock_client(httpx.MockTransport(handler))
+    app.dependency_overrides[get_kopis_client] = lambda: kopis_client
+
+    response = client.get(
+        "/api/v1/home/upcoming-performances",
+        params={"limit": 3},
+    )
+    cached_response = client.get(
+        "/api/v1/home/upcoming-performances",
+        params={"limit": 5},
+    )
+
+    assert response.status_code == 200
+    assert cached_response.status_code == 200
+    assert request_count == 1
+    body = response.json()
+    assert [item["kopis_id"] for item in body["items"]] == [
+        "PF-SOON",
+        "PF-LATER",
+    ]
+    assert body["meta"] == {
+        "date_from": "2026-12-01",
+        "date_to": "2026-12-30",
+        "limit": 3,
+        "source": "kopis",
+    }
+
+
+@pytest.mark.parametrize("limit", [2, 6])
+def test_get_upcoming_performances_rejects_limit_outside_home_range(
+    client: TestClient,
+    limit: int,
+) -> None:
+    response = client.get(
+        "/api/v1/home/upcoming-performances",
+        params={"limit": limit},
+    )
+
+    assert response.status_code == 422
 
 
 def test_search_kopis_performances_by_artist_uses_aliases_and_detail_cache(

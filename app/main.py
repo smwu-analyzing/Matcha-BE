@@ -20,6 +20,7 @@ Matcha 서비스의 공개 API입니다.
 OPENAPI_TAGS = [
     {"name": "시스템", "description": "API 기본 정보"},
     {"name": "상태", "description": "서비스와 데이터베이스 상태 확인"},
+    {"name": "홈", "description": "홈 화면에 노출할 다가오는 공연"},
     {
         "name": "공연",
         "description": "내부 공연 회차 조회와 KOPIS 공연 검색·가져오기",
