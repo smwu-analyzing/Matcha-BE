@@ -1,4 +1,5 @@
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.router import api_router
@@ -15,6 +16,16 @@ def create_app() -> FastAPI:
         version=settings.app_version,
         debug=settings.debug,
     )
+
+    cors_allowed_origins = settings.get_cors_allowed_origins()
+    if cors_allowed_origins:
+        application.add_middleware(
+            CORSMiddleware,
+            allow_origins=cors_allowed_origins,
+            allow_credentials=False,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
 
     @application.exception_handler(APIError)
     async def handle_api_error(_: Request, exc: APIError) -> JSONResponse:
