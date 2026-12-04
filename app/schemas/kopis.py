@@ -46,7 +46,7 @@ class KopisUpcomingPerformanceResponse(BaseModel):
 
 class KopisPerformanceSessionResponse(BaseModel):
     sequence: int
-    scheduled_start_at: datetime
+    scheduled_start_at: datetime | None
 
 
 class KopisPerformanceDateSessionsResponse(BaseModel):

@@ -153,13 +153,22 @@ async def read_upcoming_performance_detail(
     available_dates = [
         KopisPerformanceDateSessionsResponse(
             performance_date=performance_date,
-            sessions=[
-                KopisPerformanceSessionResponse(
-                    sequence=sequence,
-                    scheduled_start_at=start_at,
-                )
-                for sequence, start_at in enumerate(start_times, start=1)
-            ],
+            sessions=(
+                [
+                    KopisPerformanceSessionResponse(
+                        sequence=sequence,
+                        scheduled_start_at=start_at,
+                    )
+                    for sequence, start_at in enumerate(start_times, start=1)
+                ]
+                if start_times
+                else [
+                    KopisPerformanceSessionResponse(
+                        sequence=1,
+                        scheduled_start_at=None,
+                    )
+                ]
+            ),
         )
         for performance_date, start_times in schedule.items()
     ]
