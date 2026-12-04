@@ -17,8 +17,8 @@ def _response(
     return NotificationPreferenceResponse(
         installation_id=preference.installation_id,
         exit_notification_enabled=preference.exit_notification_enabled,
-        concert_end_notification_enabled=(
-            preference.concert_end_notification_enabled
+        last_train_risk_notification_enabled=(
+            preference.last_train_risk_notification_enabled
         ),
         advance_minutes=preference.advance_minutes,
         created_at=preference.created_at,

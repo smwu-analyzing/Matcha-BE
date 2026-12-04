@@ -31,7 +31,7 @@ router = APIRouter()
     summary="알림 설정 조회",
     description=(
         "로그인 기능이 없는 MVP에서 브라우저가 생성해 보관하는 UUID로 "
-        "퇴장·공연 종료 알림 설정을 조회합니다."
+        "퇴장·막차 위험 알림 설정을 조회합니다."
     ),
     response_description="브라우저 설치별 알림 설정",
 )

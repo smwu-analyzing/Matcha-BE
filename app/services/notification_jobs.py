@@ -11,7 +11,7 @@ from app.models.notification_job import NotificationJob
 from app.models.notification_preference import NotificationPreference
 from app.models.push_installation import PushInstallation
 
-NotificationType = Literal["exit", "concert_end"]
+NotificationType = Literal["exit", "last_train_risk"]
 
 
 class NotificationDeliveryError(Exception):
@@ -85,8 +85,8 @@ def schedule_notification(
     if notification_type == "exit" and not preference.exit_notification_enabled:
         return None
     if (
-        notification_type == "concert_end"
-        and not preference.concert_end_notification_enabled
+        notification_type == "last_train_risk"
+        and not preference.last_train_risk_notification_enabled
     ):
         return None
 
@@ -319,7 +319,7 @@ def _preference_enabled(
 ) -> bool:
     if job.notification_type == "exit":
         return preference.exit_notification_enabled
-    return preference.concert_end_notification_enabled
+    return preference.last_train_risk_notification_enabled
 
 
 def _cancel_claim(job: NotificationJob, error_code: str) -> None:

@@ -33,7 +33,7 @@ class NotificationPreference(Base):
     exit_notification_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default="true"
     )
-    concert_end_notification_enabled: Mapped[bool] = mapped_column(
+    last_train_risk_notification_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default="true"
     )
     advance_minutes: Mapped[int] = mapped_column(
