@@ -1,0 +1,53 @@
+from datetime import date, datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field, field_validator
+
+
+class KopisPerformanceSearchItemResponse(BaseModel):
+    kopis_id: str
+    concert_name: str
+    start_date: date
+    end_date: date
+    venue_name: str
+    genre: str | None
+    status: str
+    poster_url: str | None
+
+
+class KopisPerformanceSearchMetaResponse(BaseModel):
+    date_from: date
+    date_to: date
+    page: int
+    size: int
+    has_next: bool
+    search_by: Literal["performance", "artist"]
+    scanned_count: int
+    partial: bool
+
+
+class KopisPerformanceSearchResponse(BaseModel):
+    items: list[KopisPerformanceSearchItemResponse]
+    meta: KopisPerformanceSearchMetaResponse
+
+
+class KopisPerformanceImportRequest(BaseModel):
+    kopis_id: str = Field(min_length=1, max_length=50)
+    artist_name: str = Field(min_length=1, max_length=100)
+    scheduled_start_at: datetime
+    show_sequence: int | None = Field(default=None, ge=1)
+
+    @field_validator("kopis_id", "artist_name")
+    @classmethod
+    def strip_non_empty(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("공백으로만 구성될 수 없습니다.")
+        return normalized
+
+    @field_validator("scheduled_start_at")
+    @classmethod
+    def require_timezone(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("시간대 오프셋이 필요합니다.")
+        return value
