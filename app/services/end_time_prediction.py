@@ -61,7 +61,7 @@ def predict_performance_end_time(
         "prediction_method": prediction["prediction_method"],
         "same_tour_history_exists": prediction["same_tour_history_exists"],
         "model_version": prediction["model_version"],
-        "last_train_exit_time": (
+        "note": (
             "estimated_exit_at은 P90 종료 시각에 공연장 기본 퇴장 소요 시간을 더한 보수적 기준입니다."
         ),
     }

@@ -45,7 +45,7 @@ class ExitEstimateResponse(BaseModel):
     prediction_method: str
     same_tour_history_exists: bool
     model_version: str
-    last_train_exit_time: str
+    note: str
 
 
 class PerformanceDetailResponse(PerformanceResponse):
