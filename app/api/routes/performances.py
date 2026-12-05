@@ -59,7 +59,14 @@ def get_kopis_client(
         settings.kopis_artist_detail_concurrency,
     )
 
-
+def get_kakao_mobility_client(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> KakaoMobilityClient:
+    return KakaoMobilityClient(
+        api_key=settings.kakao_rest_api_key,
+        base_url=settings.kakao_mobility_api_base_url,
+        timeout_seconds=settings.kakao_mobility_timeout_seconds,
+    )
 def get_service_date() -> date:
     return datetime.now(SEOUL).date()
 
