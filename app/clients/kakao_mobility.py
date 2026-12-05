@@ -2,6 +2,8 @@ from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import quote
 
+import math
+
 import httpx
 from fastapi import status
 
@@ -104,15 +106,28 @@ class KakaoMobilityClient:
 
         try:
             payload: Any = response.json()
-            routes = payload["routes"]
+            if not isinstance(payload, dict):
+                raise TypeError("response payload must be a mapping")
+
+            routes = payload.get("routes")
             if not isinstance(routes, list):
                 raise TypeError("routes must be a list")
-            successful = [
-                item for item in routes
-                if isinstance(item, dict) and item.get("result_code") == 0
-            ]
+
+            # An empty list is a valid provider response meaning no route exists.
+            if not routes:
+                raise APIError(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    code="KAKAO_ROUTE_NOT_FOUND",
+                    message="요청한 시간의 자동차 경로를 찾을 수 없습니다.",
+                    details={"result_msg": ""},
+                )
+
+            if any(not isinstance(item, dict) for item in routes):
+                raise TypeError("each route must be a mapping")
+
+            successful = [item for item in routes if item.get("result_code") == 0]
             if not successful:
-                result = routes[0] if routes else {}
+                result = routes[0]
                 raise APIError(
                     status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     code="KAKAO_ROUTE_NOT_FOUND",
@@ -120,24 +135,50 @@ class KakaoMobilityClient:
                     details={"result_msg": result.get("result_msg", "")},
                 )
 
-            # Kakao returns recommended route first; retain all route geometry
-            # from the first route while allowing the provider to choose it.
+            # Kakao returns recommended route first; retain its route geometry.
             first = successful[0]
-            summary = first["summary"]
+            summary = first.get("summary")
+            if not isinstance(summary, dict):
+                raise TypeError("route summary must be a mapping")
+
             distance = int(summary["distance"])
             duration = int(summary["duration"])
-            arrival = departure_at + timedelta(seconds=duration)
-            sections = first.get("sections") or []
+            if distance < 0 or duration < 0:
+                raise ValueError("distance and duration must not be negative")
+
+            fare = summary.get("fare", {})
+            if not isinstance(fare, dict):
+                raise TypeError("fare must be a mapping")
+
+            sections = first.get("sections", [])
+            if not isinstance(sections, list):
+                raise TypeError("sections must be a list")
+
             points: list[list[float]] = []
             for section in sections:
-                for road in section.get("roads", []):
+                if not isinstance(section, dict):
+                    raise TypeError("each section must be a mapping")
+                roads = section.get("roads", [])
+                if roads is None:
+                    roads = []
+                if not isinstance(roads, list):
+                    raise TypeError("roads must be a list")
+                for road in roads:
+                    if not isinstance(road, dict):
+                        raise TypeError("each road must be a mapping")
                     vertices = road.get("vertexes", [])
+                    if not isinstance(vertices, list) or len(vertices) % 2:
+                        raise TypeError("road vertexes must be an even-length list")
                     for index in range(0, len(vertices) - 1, 2):
                         pair = [float(vertices[index + 1]), float(vertices[index])]
+                        if not all(math.isfinite(value) for value in pair):
+                            raise ValueError("route coordinates must be finite")
+                        if not -90 <= pair[0] <= 90 or not -180 <= pair[1] <= 180:
+                            raise ValueError("route coordinates are out of range")
                         if not points or points[-1] != pair:
                             points.append(pair)
 
-            fare = summary.get("fare") or {}
+            arrival = departure_at + timedelta(seconds=duration)
             return DrivingRouteResponse(
                 provider="kakao_mobility",
                 departure_at=departure_at,
