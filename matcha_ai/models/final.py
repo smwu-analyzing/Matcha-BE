@@ -26,7 +26,7 @@ def predict_hybrid_oof(train_ab, grade_c, n_splits=3, **config):
             available_c = select_grade_c_before(grade_c, fold_val["concert_date"].min())
 
         model = WeightedHybridModel(**settings).fit(fold_train, available_c)
-        prediction = model.predict(fold_val, pd.concat([fold_train, fold_val], ignore_index=True))
+        prediction = model.predict(fold_val, fold_train)
 
         frames.append(
             prediction.assign(

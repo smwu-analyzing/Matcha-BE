@@ -56,7 +56,6 @@ def fit_regression_fold(
 
     training = build_training_set(fold_train, available_c, cutoff, c_weight)
 
-    val_history = pd.concat([fold_train, fold_val], ignore_index=True)
 
     X_train = build_model_features(training, training, columns)[columns]
     X_val = build_model_features(fold_val, val_history, columns)[columns]
@@ -130,7 +129,6 @@ def fit_baseline_ml_fold(
         c_weight,
     )
 
-    val_history = pd.concat([fold_train, fold_val], ignore_index=True)
 
     train_baselines = point_in_time_baselines(training, fold_train)
     val_baselines = fold_baselines(fold_val, fold_train, val_history)
