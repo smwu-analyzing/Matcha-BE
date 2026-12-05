@@ -1,4 +1,6 @@
+
 from contextlib import asynccontextmanager
+import logging
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -13,12 +15,19 @@ from app.schemas.error import ErrorResponse
 from matcha_ai.inference import load_model
 
 MODEL_PATH = Path(__file__).resolve().parents[1] / "matcha_model.joblib"
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
-    application.state.end_time_model = load_model(MODEL_PATH)
+    try:
+        application.state.end_time_model = load_model(MODEL_PATH)
+    except Exception:
+        logger.exception("Failed to load end-time prediction model")
+        application.state.end_time_model = None
+
     yield
+
     application.state.end_time_model = None
 
 
