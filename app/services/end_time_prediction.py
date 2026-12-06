@@ -4,42 +4,45 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Performance, Venue
+from app.models import Performance, PerformanceAIInput, Venue
 from matcha_ai.inference import predict_end_times
 
 SEOUL = ZoneInfo("Asia/Seoul")
 
 
-def predict_performance_end_time(
-    db: Session, *, performance_id: int, tour_name: str,
-    concert_type: str, is_final_show: bool, model
-) -> dict | None:
-    """기존 공연 상세/경로 처리 흐름에서 내부적으로 모델을 호출한다."""
+def _load(db: Session, performance_id: int) -> tuple[Performance, Venue] | None:
     row = db.execute(
         select(Performance, Venue)
         .join(Venue, Performance.venue_id == Venue.id)
         .where(Performance.id == performance_id)
     ).one_or_none()
-    if row is None:
-        return None
+    return None if row is None else (row[0], row[1])
 
-    performance, venue = row
+
+def _predict(
+    model,
+    performance: Performance,
+    venue: Venue,
+    *,
+    artist: str,
+    tour_name: str,
+    concert_type: str,
+    show_sequence: int,
+    is_final_show: bool,
+) -> dict:
     start_at = performance.scheduled_start_at
     if start_at.tzinfo is None:
         start_at = start_at.replace(tzinfo=SEOUL)
     start_at = start_at.astimezone(SEOUL)
 
-    if performance.show_sequence is None:
-        raise ValueError("공연 회차(show_sequence)가 DB에 없습니다.")
-
     concert = {
         "concert_id": str(performance.id),
-        "artist": performance.artist_name,
+        "artist": artist,
         "concert_type": concert_type,
         "tour_name": tour_name,
         "concert_date": start_at.date().isoformat(),
         "scheduled_start": start_at.strftime("%H:%M"),
-        "show_sequence": performance.show_sequence,
+        "show_sequence": show_sequence,
         "is_final_show": is_final_show,
     }
     if performance.official_runtime_min is not None:
@@ -65,3 +68,23 @@ def predict_performance_end_time(
             "estimated_exit_at은 P90 종료 시각에 공연장 기본 퇴장 소요 시간을 더한 보수적 기준입니다."
         ),
     }
+
+
+def predict_resolved_end_time(
+    db: Session, *, performance_id: int, model
+) -> dict | None:
+    loaded = _load(db, performance_id)
+    ai_input = db.get(PerformanceAIInput, performance_id)
+    if loaded is None or ai_input is None:
+        return None
+    performance, venue = loaded
+    return _predict(
+        model,
+        performance,
+        venue,
+        artist=ai_input.artist,
+        tour_name=ai_input.tour_name,
+        concert_type=ai_input.concert_type,
+        show_sequence=ai_input.tour_show_sequence,
+        is_final_show=ai_input.is_final_show,
+    )

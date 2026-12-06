@@ -27,6 +27,7 @@ def test_openapi_documents_current_api_contract(client: TestClient) -> None:
         "/api/v1/performances/kopis/{kopis_id}",
         "/api/v1/performances/search",
         "/api/v1/performances/import",
+        "/api/v1/performances/resolve",
         "/api/v1/performances/{performance_id}",
         "/api/v1/performances/{performance_id}/route",
         "/api/v1/venues/{venue_id}",

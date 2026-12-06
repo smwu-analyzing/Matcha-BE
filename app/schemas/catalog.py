@@ -1,6 +1,7 @@
 from datetime import date, datetime
+from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class PointResponse(BaseModel):
@@ -48,8 +49,27 @@ class ExitEstimateResponse(BaseModel):
     note: str
 
 
+class PerformanceAIInputResponse(BaseModel):
+    artist: str = Field(description="AI 학습 기준 아티스트명")
+    artist_source: Literal["model_alias"]
+    tour_name: str = Field(description="AI 학습 기준 투어명")
+    tour_name_source: Literal[
+        "bracket", "colon", "comma", "concert_name", "training_alias"
+    ]
+    concert_type: Literal["concert", "fancon", "fanmeeting"]
+    tour_show_sequence: int = Field(description="전체 일정 기준 회차 순번")
+    tour_show_total: int = Field(description="전체 일정의 총 회차 수")
+    is_final_show: bool = Field(description="전체 일정의 마지막 회차 여부")
+    kopis_synced_at: datetime
+
+
 class PerformanceDetailResponse(PerformanceResponse):
     exit_estimate: ExitEstimateResponse | None = None
+    ai_input: PerformanceAIInputResponse | None = None
+
+
+class PerformanceResolveResponse(PerformanceResponse):
+    ai_input: PerformanceAIInputResponse
 
 
 class PerformanceListResponse(BaseModel):
