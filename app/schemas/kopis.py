@@ -101,3 +101,31 @@ class KopisPerformanceImportRequest(BaseModel):
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("시간대 오프셋이 필요합니다.")
         return value
+
+
+class PerformanceResolveRequest(BaseModel):
+    kopis_id: str = Field(
+        min_length=1,
+        max_length=50,
+        description="KOPIS 공연 식별자",
+        examples=["PF123456"],
+    )
+    scheduled_start_at: datetime = Field(
+        description="선택한 회차의 시작 시각",
+        examples=["2026-12-12T18:00:00+09:00"],
+    )
+
+    @field_validator("kopis_id")
+    @classmethod
+    def strip_non_empty(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("공백으로만 구성될 수 없습니다.")
+        return normalized
+
+    @field_validator("scheduled_start_at")
+    @classmethod
+    def require_timezone(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("시간대 오프셋이 필요합니다.")
+        return value

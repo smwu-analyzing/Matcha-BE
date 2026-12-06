@@ -1,7 +1,9 @@
+import asyncio
 from datetime import date, datetime, timedelta
 from functools import lru_cache
 from secrets import compare_digest
 from typing import Annotated, Literal
+from weakref import WeakValueDictionary
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response, status
@@ -13,7 +15,12 @@ from app.clients.kopis import KopisClient
 from app.core.config import Settings, get_settings
 from app.core.exceptions import APIError
 from app.db.session import get_db, get_session_factory
-from app.schemas.catalog import PerformanceDetailResponse, PerformanceListResponse, PerformanceResponse
+from app.schemas.catalog import (
+    PerformanceDetailResponse,
+    PerformanceListResponse,
+    PerformanceResolveResponse,
+    PerformanceResponse,
+)
 from app.schemas.error import ErrorResponse
 from app.schemas.routes import PerformanceRouteResponse
 from app.schemas.kopis import (
@@ -23,9 +30,19 @@ from app.schemas.kopis import (
     KopisPerformanceSessionResponse,
     KopisUpcomingPerformanceDetailResponse,
     KopisUpcomingPerformanceResponse,
+    PerformanceResolveRequest,
 )
+from app.services.ai_inputs import AIInputError
 from app.services.catalog import get_performance, list_performances
-from app.services.end_time_prediction import predict_performance_end_time
+from app.services.end_time_prediction import predict_resolved_end_time
+from app.services.performance_resolve import (
+    build_resolution,
+    find_fresh_resolution,
+    get_ai_input,
+    persist_resolution,
+    to_api_error,
+    venue_exists,
+)
 from app.services.kopis_import import import_kopis_performance_with_session
 from app.services.kopis_schedule import (
     parse_kopis_artist_names,
@@ -36,6 +53,7 @@ from app.services.kopis_schedule import (
 
 router = APIRouter()
 SEOUL = ZoneInfo("Asia/Seoul")
+_resolve_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 KOPIS_PERFORMANCE_STATES = {
     "upcoming": ("01", "공연예정"),
     "ongoing": ("02", "공연중"),
@@ -465,6 +483,110 @@ async def import_performance_from_kopis(
     return imported
 
 
+@router.post(
+    "/resolve",
+    response_model=PerformanceResolveResponse,
+    responses={
+        status.HTTP_200_OK: {
+            "model": PerformanceResolveResponse,
+            "description": "이미 등록된 회차를 반환함",
+        },
+        status.HTTP_201_CREATED: {
+            "model": PerformanceResolveResponse,
+            "description": "선택한 회차를 새로 등록함",
+        },
+        status.HTTP_404_NOT_FOUND: {
+            "model": ErrorResponse,
+            "description": "KOPIS 공연 또는 공연장을 찾을 수 없음",
+        },
+        status.HTTP_422_UNPROCESSABLE_CONTENT: {
+            "model": ErrorResponse,
+            "description": "미지원 아티스트, 아티스트 식별 실패, 선택할 수 없는 회차 또는 입력값 오류",
+        },
+        status.HTTP_502_BAD_GATEWAY: {
+            "model": ErrorResponse,
+            "description": "KOPIS 오류 또는 해석할 수 없는 응답",
+        },
+        status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "model": ErrorResponse,
+            "description": "KOPIS API 키 미설정 또는 서비스 연결 실패",
+        },
+        status.HTTP_504_GATEWAY_TIMEOUT: {
+            "model": ErrorResponse,
+            "description": "KOPIS 응답 시간 초과",
+        },
+    },
+    summary="선택한 공연 회차를 내부 회차로 확정",
+    description=(
+        "사용자가 고른 KOPIS 공연 회차를 내부 공연 회차로 등록하고 AI 입력값을 저장합니다. "
+        "학습한 5개 아티스트의 공연만 등록할 수 있으며, 같은 회차는 기존 회차를 반환합니다."
+    ),
+    response_description="확정된 내부 공연 회차와 서버가 계산한 AI 입력값",
+)
+async def resolve_performance(
+    payload: PerformanceResolveRequest,
+    response: Response,
+    client: Annotated[KopisClient, Depends(get_kopis_client)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    session_factory: Annotated[
+        sessionmaker[Session],
+        Depends(get_session_factory),
+    ],
+) -> PerformanceResolveResponse:
+    async def find_cached() -> PerformanceResolveResponse | None:
+        return await run_in_threadpool(
+            find_fresh_resolution,
+            session_factory,
+            kopis_id=payload.kopis_id,
+            scheduled_start_at=payload.scheduled_start_at,
+            max_age_seconds=settings.kopis_detail_cache_ttl_seconds,
+        )
+
+    cached = await find_cached()
+    if cached is None:
+        lock = _resolve_locks.get(payload.kopis_id)
+        if lock is None:
+            lock = _resolve_locks[payload.kopis_id] = asyncio.Lock()
+        async with lock:
+            cached = await find_cached()
+            if cached is None:
+                resolved, created = await _resolve_from_kopis(
+                    payload, client=client, session_factory=session_factory
+                )
+                response.status_code = (
+                    status.HTTP_201_CREATED if created else status.HTTP_200_OK
+                )
+                return resolved
+
+    response.status_code = status.HTTP_200_OK
+    return cached
+
+
+async def _resolve_from_kopis(
+    payload: PerformanceResolveRequest,
+    *,
+    client: KopisClient,
+    session_factory: sessionmaker[Session],
+) -> tuple[PerformanceResolveResponse, bool]:
+    detail = await client.get_performance(payload.kopis_id, use_cache=False)
+    try:
+        resolution = build_resolution(detail, payload.scheduled_start_at)
+    except AIInputError as exc:
+        raise to_api_error(exc, kopis_id=payload.kopis_id) from exc
+
+    venue_detail = None
+    if not await run_in_threadpool(venue_exists, session_factory, detail.venue_id):
+        venue_detail = await client.get_venue(detail.venue_id)
+
+    return await run_in_threadpool(
+        persist_resolution,
+        session_factory,
+        detail=detail,
+        venue_detail=venue_detail,
+        resolution=resolution,
+    )
+
+
 def get_end_time_model(request: Request):
     """Return the model loaded once during application startup."""
     model = getattr(request.app.state, "end_time_model", None)
@@ -485,11 +607,22 @@ def get_end_time_model(request: Request):
         status.HTTP_404_NOT_FOUND: {
             "model": ErrorResponse,
             "description": "해당 내부 공연 회차를 찾을 수 없음",
-        }
+        },
+        status.HTTP_422_UNPROCESSABLE_CONTENT: {
+            "model": ErrorResponse,
+            "description": "AI 종료 시각을 예측할 수 없음",
+        },
+        status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "model": ErrorResponse,
+            "description": "AI 모델을 사용할 수 없음",
+        },
     },
     summary="공연 회차 상세 조회",
-    description="내부 식별자로 등록된 공연 회차와 공연장 요약 정보를 조회합니다.",
-    response_description="공연 회차와 공연장 요약 정보",
+    description=(
+        "내부 식별자로 등록된 공연 회차와 공연장 요약 정보를 조회합니다. "
+        "AI 입력값이 저장된 회차는 종료, 퇴장 예상 시각을 함께 반환합니다."
+    ),
+    response_description="공연 회차, 공연장 요약과 AI 종료 예상 시각",
 )
 def read_performance(
     performance_id: Annotated[int, Path(description="내부 공연 회차 식별자")],
@@ -499,11 +632,6 @@ def read_performance(
     concert_type: Annotated[Literal["concert", "fancon", "fanmeeting"] | None, Query(description="공연 유형")] = None,
     is_final_show: Annotated[bool | None, Query(description="해당 투어의 마지막 공연 여부")] = None,
 ) -> PerformanceDetailResponse:
-    """기존 공연 상세 조회에서 선택적으로 AI 종료/퇴장 예상 시각을 함께 계산한다.
-
-    별도 AI 예측 API를 추가하지 않는다. 세 가지 AI 입력값이 전달된 경우에만
-    서버 내부에서 모델을 호출하고, 기존 공연 상세 응답에 exit_estimate를 덧붙인다.
-    """
     performance = get_performance(db, performance_id)
     if performance is None:
         raise APIError(
@@ -514,26 +642,68 @@ def read_performance(
         )
 
     result = performance.model_dump(mode="json")
-    result["exit_estimate"] = None
-    if tour_name and concert_type and is_final_show is not None:
-        try:
-            prediction = predict_performance_end_time(
-                db,
-                performance_id=performance_id,
-                tour_name=tour_name,
-                concert_type=concert_type,
-                is_final_show=is_final_show,
-                model=get_end_time_model(request),
-            )
-        except (ValueError, RuntimeError) as exc:
-            raise APIError(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                code="END_TIME_PREDICTION_FAILED",
-                message="공연 종료 시각을 예측할 수 없습니다.",
-                details={"reason": str(exc)},
-            ) from exc
-        result["exit_estimate"] = prediction
+    ai_input = get_ai_input(db, performance_id)
+    result["ai_input"] = None if ai_input is None else ai_input.model_dump(mode="json")
+    result["exit_estimate"] = _estimate_exit(
+        db,
+        request,
+        performance_id,
+        {"tour_name": tour_name, "concert_type": concert_type, "is_final_show": is_final_show},
+        required=False,
+    )
     return PerformanceDetailResponse.model_validate(result)
+
+
+def _estimate_exit(
+    db: Session,
+    request: Request,
+    performance_id: int,
+    query: dict,
+    *,
+    required: bool,
+) -> dict | None:
+    ai_input = get_ai_input(db, performance_id)
+    provided = {key: value for key, value in query.items() if value is not None}
+    if ai_input is None:
+        if not provided and not required:
+            return None
+        raise APIError(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            code="AI_INPUT_NOT_RESOLVED",
+            message="AI 입력값이 없는 회차입니다. 먼저 POST /performances/resolve로 회차를 확정해 주세요.",
+            details={"performance_id": performance_id},
+        )
+    conflicts = {
+        key: {"query": value, "resolved": getattr(ai_input, key)}
+        for key, value in provided.items()
+        if value != getattr(ai_input, key)
+    }
+    if conflicts:
+        raise APIError(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            code="AI_INPUT_CONFLICT",
+            message="전달한 값이 서버에 저장된 AI 입력값과 다릅니다.",
+            details={"performance_id": performance_id, "conflicts": conflicts},
+        )
+    return _predict_or_raise(
+        lambda: predict_resolved_end_time(
+            db,
+            performance_id=performance_id,
+            model=get_end_time_model(request),
+        )
+    )
+
+
+def _predict_or_raise(predict) -> dict | None:
+    try:
+        return predict()
+    except (ValueError, RuntimeError) as exc:
+        raise APIError(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            code="END_TIME_PREDICTION_FAILED",
+            message="공연 종료 시각을 예측할 수 없습니다.",
+            details={"reason": str(exc)},
+        ) from exc
 
 
 @router.get(
@@ -557,9 +727,9 @@ async def read_performance_route(
     request: Request,
     destination_latitude: Annotated[float, Query(ge=-90, le=90)],
     destination_longitude: Annotated[float, Query(ge=-180, le=180)],
-    tour_name: Annotated[str, Query(min_length=1, max_length=255)],
-    concert_type: Annotated[Literal["concert", "fancon", "fanmeeting"], Query()],
-    is_final_show: Annotated[bool, Query()],
+    tour_name: Annotated[str | None, Query(min_length=1, max_length=255)] = None,
+    concert_type: Annotated[Literal["concert", "fancon", "fanmeeting"] | None, Query()] = None,
+    is_final_show: Annotated[bool | None, Query()] = None,
     destination_name: Annotated[str, Query(min_length=1, max_length=100)] = "목적지",
     db: Session = Depends(get_db),
     route_client: KakaoMobilityClient = Depends(get_kakao_mobility_client),
@@ -582,22 +752,13 @@ async def read_performance_route(
             details={"resource": "performance", "id": performance_id},
         )
 
-    try:
-        exit_estimate = predict_performance_end_time(
-            db,
-            performance_id=performance_id,
-            tour_name=tour_name,
-            concert_type=concert_type,
-            is_final_show=is_final_show,
-            model=get_end_time_model(request),
-        )
-    except (ValueError, RuntimeError) as exc:
-        raise APIError(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            code="END_TIME_PREDICTION_FAILED",
-            message="공연 종료 시각을 예측할 수 없습니다.",
-            details={"reason": str(exc)},
-        ) from exc
+    exit_estimate = _estimate_exit(
+        db,
+        request,
+        performance_id,
+        {"tour_name": tour_name, "concert_type": concert_type, "is_final_show": is_final_show},
+        required=True,
+    )
 
     if not exit_estimate or not exit_estimate.get("estimated_exit_at"):
         raise APIError(
