@@ -73,8 +73,8 @@ _LEADING_YEAR = re.compile(r"^\s*(?:19|20)\d{2}\s+")
 _FANCON = re.compile(r"FAN[\s-]?CON|팬콘", re.IGNORECASE)
 _FANMEETING = re.compile(r"FAN[\s-]?MEETING|팬미팅", re.IGNORECASE)
 _SCHEDULE_SEPARATORS = re.compile(r"[\s,/·및]+")
-_SOLO_OR_UNIT = re.compile(r"솔로|SOLO|유닛|UNIT", re.IGNORECASE)
-_PARENTHESES = re.compile(r"[()]")
+_SOLO_OR_UNIT = re.compile(r"솔로|유닛|\bSOLO\b|\bUNIT\b", re.IGNORECASE)
+_PARENTHESIZED = re.compile(r"\([^)]*\)")
 _TRAILING_ETC = re.compile(r"\s*등$")
 
 
@@ -206,26 +206,22 @@ def _contains_alias(haystack: str, alias: str) -> bool:
     return alias.replace(" ", "") in haystack.replace(" ", "")
 
 
-def _name_keys(value: str) -> set[str]:
-    return {
-        re.sub(r"\s+", "", part).casefold()
-        for part in _PARENTHESES.split(_TRAILING_ETC.sub("", _nfkc(value)))
-        if part.strip()
-    }
+def _name_key(value: str) -> str:
+    name = _PARENTHESIZED.sub("", _TRAILING_ETC.sub("", _nfkc(value)))
+    return re.sub(r"\s+", "", name).casefold()
 
 
 def _artists_in_cast(cast_names: list[str]) -> list[str]:
-    keys = set().union(*(_name_keys(name) for name in cast_names))
+    keys = {_name_key(name) for name in cast_names} - {""}
     by_alias = {
         artist
         for artist, aliases in MODEL_ARTIST_ALIASES.items()
-        if any(_name_keys(alias) & keys for alias in aliases)
+        if {_name_key(alias) for alias in aliases} & keys
     }
     by_members = {
         artist
         for artist, members in MODEL_ARTIST_MEMBERS.items()
-        if len(set().union(*(_name_keys(member) for member in members)) & keys)
-        >= MIN_GROUP_MEMBERS
+        if len({_name_key(member) for member in members} & keys) >= MIN_GROUP_MEMBERS
     }
     return sorted(by_alias | by_members)
 
@@ -240,10 +236,10 @@ def _artists_in_name(concert_name: str) -> list[str]:
 
 
 def normalize_artist(*, concert_name: str, cast_names: list[str]) -> NormalizedName:
-    if cast_names:
-        found = _artists_in_cast(cast_names)
-    elif _SOLO_OR_UNIT.search(concert_name):
+    if _SOLO_OR_UNIT.search(_nfkc(concert_name)):
         found = []
+    elif cast_names:
+        found = _artists_in_cast(cast_names)
     else:
         found = _artists_in_name(concert_name)
     if len(found) == 1:

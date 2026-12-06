@@ -32,6 +32,7 @@ def test_kopis_names_match_training_labels(
     ("cast", "artist"),
     [
         (["스트레이 키즈"], "Stray Kids"),
+        (["엑소(EXO)"], "EXO"),
         (
             ["김준면", "박찬열", "김종인", "도경수", "변백현", "오세훈", "김민석 등"],
             "EXO",
@@ -48,6 +49,7 @@ def test_supported_artist_matches_kopis_cast(cast: list[str], artist: str) -> No
         ("성시경 연말 콘서트: 성시경", ["성시경"], "ARTIST_UNSUPPORTED"),
         ("EXO-CBX FAN MEETING", ["첸백시"], "ARTIST_UNSUPPORTED"),
         ("EXO 멤버 수호 솔로 콘서트", ["수호"], "ARTIST_UNSUPPORTED"),
+        ("EXO 멤버 수호 솔로 콘서트", ["수호(EXO)"], "ARTIST_UNSUPPORTED"),
         ("콘서트", ["김준면", "김준면", "김준면", "김준면 등"], "ARTIST_UNSUPPORTED"),
         ("콘서트", ["EXO", "이희승", "박종성", "심재윤", "박성훈"], "ARTIST_AMBIGUOUS"),
         ("에픽하이 콘서트", [], "ARTIST_UNRESOLVED"),

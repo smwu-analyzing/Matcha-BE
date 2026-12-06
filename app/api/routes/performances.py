@@ -568,7 +568,7 @@ async def _resolve_from_kopis(
     client: KopisClient,
     session_factory: sessionmaker[Session],
 ) -> tuple[PerformanceResolveResponse, bool]:
-    detail = await client.get_performance(payload.kopis_id)
+    detail = await client.get_performance(payload.kopis_id, use_cache=False)
     try:
         resolution = build_resolution(detail, payload.scheduled_start_at)
     except AIInputError as exc:

@@ -41,6 +41,7 @@ class Resolution:
     start_at: datetime
     day_session_sequence: int
     ai_input: dict
+    sessions: tuple[datetime, ...] = ()
 
 
 def ai_input_response(row: PerformanceAIInput) -> PerformanceAIInputResponse:
@@ -140,6 +141,7 @@ def build_resolution(
             "is_final_show": session.is_final_show,
             "schedule_text": detail.schedule or "",
         },
+        sessions=tuple(sessions),
     )
 
 
@@ -230,6 +232,7 @@ def _persist(
     for field, value in resolution.ai_input.items():
         setattr(ai_input, field, value)
     ai_input.kopis_synced_at = fetched_at
+    _sync_other_sessions(db, performance.id, detail.kopis_id, resolution, fetched_at)
 
     _upsert_source_record(
         db,
@@ -249,6 +252,32 @@ def _persist(
 
     db.commit()
     return _resolve_response(db, performance.id, ai_input), created
+
+
+def _sync_other_sessions(
+    db: Session,
+    performance_id: int,
+    kopis_id: str,
+    resolution: Resolution,
+    fetched_at: datetime,
+) -> None:
+    rows = db.execute(
+        select(Performance.scheduled_start_at, PerformanceAIInput)
+        .join(PerformanceAIInput, PerformanceAIInput.performance_id == Performance.id)
+        .where(Performance.kopis_id == kopis_id, Performance.id != performance_id)
+    ).all()
+    for start_at, ai_input in rows:
+        start_at = start_at.astimezone(SEOUL)
+        if start_at not in resolution.sessions:
+            db.delete(ai_input)
+            continue
+        locate = locate_session(list(resolution.sessions), start_at)
+        for field, value in resolution.ai_input.items():
+            setattr(ai_input, field, value)
+        ai_input.tour_show_sequence = locate.tour_show_sequence
+        ai_input.tour_show_total = locate.tour_show_total
+        ai_input.is_final_show = locate.is_final_show
+        ai_input.kopis_synced_at = fetched_at
 
 
 def _resolve_response(

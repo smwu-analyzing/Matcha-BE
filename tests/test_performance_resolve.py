@@ -3,7 +3,7 @@ import threading
 from collections import Counter
 from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from xml.sax.saxutils import escape
 
 import httpx
@@ -187,6 +187,43 @@ def test_resolve_handles_multiple_sessions_per_day(client: TestClient) -> None:
         True,
     ]
     assert len({matinee["id"], evening["id"], sunday["id"]}) == 3
+
+
+def test_schedule_change_updates_other_sessions_of_same_performance(
+    client: TestClient, kopis: FakeKopis, db_session: Session
+) -> None:
+    kopis.details[KOPIS_ID] = _detail_xml(end="2027.03.12", schedule="금요일(19:00)")
+    friday_id = _resolve(client, "2027-03-12T19:00:00+09:00").json()["id"]
+    kopis.details[KOPIS_ID] = _detail_xml(
+        end="2027.03.13", schedule="금요일(19:00), 토요일(18:00)"
+    )
+
+    saturday = _resolve(client, "2027-03-13T18:00:00+09:00")
+
+    db_session.expire_all()
+    friday = db_session.get(PerformanceAIInput, friday_id)
+    assert saturday.status_code == 201
+    assert saturday.json()["ai_input"]["tour_show_sequence"] == 2
+    assert saturday.json()["ai_input"]["is_final_show"] is True
+    assert (friday.tour_show_sequence, friday.tour_show_total) == (1, 2)
+    assert friday.is_final_show is False
+
+    kopis.details[KOPIS_ID] = _detail_xml(
+        start="2027.03.13", end="2027.03.13", schedule="토요일(18:00)"
+    )
+    db_session.execute(
+        update(PerformanceAIInput).values(
+            kopis_synced_at=datetime.now(UTC) - timedelta(days=1)
+        )
+    )
+    db_session.commit()
+    _resolve(client, "2027-03-13T18:00:00+09:00")
+
+    removed = client.get(f"/api/v1/performances/{friday_id}")
+    assert removed.status_code == 200
+    assert removed.json()["ai_input"] is None
+    assert removed.json()["exit_estimate"] is None
+    assert kopis.calls["performance"] == 3
 
 
 def test_resolve_rejects_session_not_in_kopis_schedule(
