@@ -22,7 +22,6 @@ class KopisPerformanceSearchMetaResponse(BaseModel):
     size: int
     has_next: bool
     search_by: Literal["performance", "artist"]
-    status: Literal["upcoming", "ongoing"]
     scanned_count: int
     partial: bool
 

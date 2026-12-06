@@ -10,7 +10,7 @@ ENV UV_COMPILE_BYTECODE=1 \
 WORKDIR /app
 
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project
+RUN uv sync --locked --no-dev --no-install-project
 
 FROM python:3.12-slim-bookworm AS runtime
 
@@ -25,6 +25,8 @@ RUN useradd --create-home --uid 10001 appuser \
 
 COPY --from=builder --chown=appuser:appuser /app/.venv ./.venv
 COPY --chown=appuser:appuser app ./app
+COPY --chown=appuser:appuser matcha_ai ./matcha_ai
+COPY --chown=appuser:appuser matcha_model.joblib ./matcha_model.joblib
 COPY --chown=appuser:appuser alembic ./alembic
 COPY --chown=appuser:appuser alembic.ini ./
 
