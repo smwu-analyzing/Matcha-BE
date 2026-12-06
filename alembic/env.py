@@ -1,7 +1,7 @@
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import engine_from_config, pool
+from sqlalchemy import engine_from_config, pool, text
 
 from app import models  # noqa: F401
 from app.core.config import get_settings
@@ -74,6 +74,9 @@ def run_migrations_online() -> None:
         )
 
         with context.begin_transaction():
+            connection.execute(
+                text("SELECT pg_advisory_xact_lock(2026120701)")
+            )
             context.run_migrations()
 
 
