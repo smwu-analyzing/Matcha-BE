@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     kakao_rest_api_key: str = ""
     kakao_local_api_base_url: str = "https://dapi.kakao.com"
     kakao_place_search_timeout_seconds: float = 5.0
+    kakao_transit_api_base_url: str = "https://dapi.kakao.com"
+    kakao_transit_timeout_seconds: float = 8.0
     kakao_mobility_api_base_url: str = "https://apis-navi.kakaomobility.com"
     kakao_mobility_timeout_seconds: float = 8.0
     kopis_api_key: str = ""

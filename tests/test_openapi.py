@@ -6,6 +6,7 @@ def test_openapi_documents_current_api_contract(client: TestClient) -> None:
 
     assert response.status_code == 200
     document = response.json()
+    assert "대중교통 경로" in document["info"]["description"]
     assert "미래 자동차 경로" in document["info"]["description"]
     assert [tag["name"] for tag in document["tags"]] == [
         "시스템",
@@ -13,6 +14,7 @@ def test_openapi_documents_current_api_contract(client: TestClient) -> None:
         "공연",
         "공연장",
         "장소",
+        "경로",
         "알림",
     ]
 
@@ -29,6 +31,7 @@ def test_openapi_documents_current_api_contract(client: TestClient) -> None:
         "/api/v1/performances/{performance_id}/route",
         "/api/v1/venues/{venue_id}",
         "/api/v1/places/search",
+        "/api/v1/routes/public-transit",
         "/api/v1/notification-preferences/{installation_id}",
         "/api/v1/push-installations/{installation_id}",
     }

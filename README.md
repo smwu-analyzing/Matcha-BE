@@ -19,6 +19,7 @@ uv sync --dev
 - `GET /api/v1/performances/upcoming?limit=3`: KOPIS의 다가오는 대중음악 공연 3~5개 조회
 - `GET /api/v1/performances/kopis/{kopis_id}`: KOPIS 공연의 날짜·회차 상세 조회
 - `GET /api/v1/performances/search`: KOPIS 공연 검색
+- `GET /api/v1/routes/public-transit`: 카카오맵 대중교통 경로 후보 조회
 - `GET /api/v1/notification-preferences/{installation_id}`: 알림 설정 조회
 - `PUT /api/v1/notification-preferences/{installation_id}`: 알림 설정 생성·갱신
 - `GET /api/v1/push-installations/{installation_id}`: FCM 설치 등록 상태 조회
@@ -64,6 +65,46 @@ NOTIFICATION_CLAIM_TIMEOUT_SECONDS=300
 
 `FIREBASE_SERVICE_ACCOUNT_JSON`과 FID는 로그에 기록하지 않습니다. 실제 브라우저
 권한 요청과 FID 발급은 프론트엔드에서 구현해야 합니다.
+
+
+## 카카오맵 대중교통 경로 조회
+
+장소 검색이나 공연장 정보에서 얻은 출발지·목적지 좌표를 이용해 카카오맵의
+대중교통 경로 후보를 조회합니다.
+
+`GET /api/v1/routes/public-transit`
+
+필수 쿼리:
+
+- `origin_latitude`, `origin_longitude`: 출발지 WGS84 좌표
+- `destination_latitude`, `destination_longitude`: 목적지 WGS84 좌표
+
+선택 쿼리:
+
+- `origin_name`: 출발지 표시명(기본값 `출발`)
+- `destination_name`: 목적지 표시명(기본값 `도착`)
+
+예시:
+
+```http
+GET /api/v1/routes/public-transit?origin_latitude=37.5218&origin_longitude=127.1280&origin_name=KSPO%20DOME&destination_latitude=37.5546&destination_longitude=126.9707&destination_name=서울역
+```
+
+응답에는 버스·지하철·복합 경로 수와 각 후보의 총 거리, 예상 소요시간, 환승 횟수,
+요금, 도보·버스·지하철 단계, 정류장·노선과 경로 좌표가 포함됩니다. 카카오맵에서
+경로를 이어 볼 수 있는 `landing_url`도 반환합니다.
+
+이 API는 출발 시각을 입력받지 않는 카카오맵 경로 후보 조회입니다.
+`timetable_validated=false`는 서울교통공사 공식 시간표를 이용한 실제 탑승·환승·막차
+가능 여부 검증이 아직 수행되지 않았다는 뜻입니다.
+
+환경변수:
+
+- `KAKAO_REST_API_KEY`: 카카오맵 REST API 키
+- `KAKAO_TRANSIT_API_BASE_URL`: 기본값 `https://dapi.kakao.com`
+- `KAKAO_TRANSIT_TIMEOUT_SECONDS`: 기본값 `8.0`
+
+카카오맵 공식 문서: https://developers.kakao.com/docs/ko/kakaomap/rest-api
 
 
 ## Project structure
