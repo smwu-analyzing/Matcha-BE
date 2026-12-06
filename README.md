@@ -14,6 +14,21 @@ Matcha 서비스의 FastAPI 백엔드입니다.
 uv sync --dev
 ```
 
+## Database migrations
+
+로컬에서는 애플리케이션을 실행하기 전에 현재 `DATABASE_URL`을 대상으로
+마이그레이션을 적용합니다.
+
+```bash
+uv run alembic upgrade head
+```
+
+배포용 컨테이너는 시작할 때 `alembic upgrade head`를 먼저 실행하고, 성공한
+경우에만 Uvicorn을 시작합니다. 마이그레이션이 실패하면 새 컨테이너도 기동되지
+않으므로 기존 정상 리비전으로 트래픽을 유지한 채 배포 실패를 확인할 수 있습니다.
+동시에 여러 컨테이너가 시작되더라도 PostgreSQL advisory lock으로 마이그레이션을
+한 번씩 순차 실행합니다.
+
 ## API
 
 - `GET /api/v1/performances/upcoming?limit=3`: KOPIS의 다가오는 대중음악 공연 3~5개 조회
