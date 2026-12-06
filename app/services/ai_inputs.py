@@ -211,8 +211,15 @@ def _name_key(value: str) -> str:
     return re.sub(r"\s+", "", name).casefold()
 
 
+def _person_keys(value: str) -> set[str]:
+    name = _TRAILING_ETC.sub("", _nfkc(value))
+    parts = [_PARENTHESIZED.sub("", name), *re.findall(r"\(([^)]*)\)", name)]
+    return {re.sub(r"\s+", "", part).casefold() for part in parts} - {""}
+
+
 def _artists_in_cast(cast_names: list[str]) -> list[str]:
     keys = {_name_key(name) for name in cast_names} - {""}
+    person_keys = set().union(*(_person_keys(name) for name in cast_names))
     by_alias = {
         artist
         for artist, aliases in MODEL_ARTIST_ALIASES.items()
@@ -221,7 +228,8 @@ def _artists_in_cast(cast_names: list[str]) -> list[str]:
     by_members = {
         artist
         for artist, members in MODEL_ARTIST_MEMBERS.items()
-        if len({_name_key(member) for member in members} & keys) >= MIN_GROUP_MEMBERS
+        if len({_name_key(member) for member in members} & person_keys)
+        >= MIN_GROUP_MEMBERS
     }
     return sorted(by_alias | by_members)
 
