@@ -21,6 +21,8 @@ def test_openapi_documents_current_api_contract(client: TestClient) -> None:
         "/",
         "/api/v1/health",
         "/api/v1/performances",
+        "/api/v1/performances/upcoming",
+        "/api/v1/performances/kopis/{kopis_id}",
         "/api/v1/performances/search",
         "/api/v1/performances/import",
         "/api/v1/performances/{performance_id}",
@@ -41,7 +43,13 @@ def test_openapi_documents_current_api_contract(client: TestClient) -> None:
 
     search_operation = paths["/api/v1/performances/search"]["get"]
     parameters = {item["name"]: item for item in search_operation["parameters"]}
-    assert set(parameters) == {"query", "search_by", "page", "size"}
+    assert set(parameters) == {
+        "query",
+        "search_by",
+        "status",
+        "page",
+        "size",
+    }
     assert parameters["search_by"]["description"].startswith("검색 기준")
 
 
