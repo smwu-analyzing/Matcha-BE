@@ -1,0 +1,412 @@
+import asyncio
+import threading
+from collections import Counter
+from collections.abc import Callable, Generator
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta
+from xml.sax.saxutils import escape
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from geoalchemy2.elements import WKTElement
+from sqlalchemy import func, select, update
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.api.routes.performances import get_kakao_mobility_client, get_kopis_client
+from app.clients.kopis import KopisClient
+from app.main import app
+from app.models import Performance, PerformanceAIInput, Venue
+from app.schemas.routes import DrivingRouteResponse, DrivingRouteSummary
+from app.services import end_time_prediction
+from app.services.performance_resolve import build_resolution, persist_resolution
+from matcha_ai.inference import predict_end_times
+
+KOPIS_ID = "PF900001"
+VENUE_ID = "FC001247"
+
+VENUE_XML = f"""<?xml version="1.0" encoding="UTF-8"?>
+<dbs><db>
+  <mt10id>{VENUE_ID}</mt10id>
+  <fcltynm>올림픽공원 (KSPO DOME(체조경기장))</fcltynm>
+  <adres>서울특별시 송파구 올림픽로 424</adres>
+  <la>37.5193</la>
+  <lo>127.1274</lo>
+</db></dbs>
+"""
+
+
+def _detail_xml(
+    *,
+    kopis_id: str = KOPIS_ID,
+    name: str = "2027 ZEROBASEONE WORLD TOUR [HERE & NOW] ENCORE IN SEOUL",
+    start: str = "2027.03.12",
+    end: str = "2027.03.14",
+    cast: str = "제로베이스원",
+    schedule: str = "금요일(19:00), 토요일 ~ 일요일(18:00)",
+    genre: str = "대중음악",
+    state: str = "공연예정",
+) -> str:
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<dbs><db>
+  <mt20id>{kopis_id}</mt20id>
+  <prfnm>{escape(name)}</prfnm>
+  <prfpdfrom>{start}</prfpdfrom>
+  <prfpdto>{end}</prfpdto>
+  <fcltynm>올림픽공원 (KSPO DOME(체조경기장))</fcltynm>
+  <prfcast>{escape(cast)}</prfcast>
+  <prfruntime>2시간 30분</prfruntime>
+  <genrenm>{genre}</genrenm>
+  <prfstate>{state}</prfstate>
+  <mt10id>{VENUE_ID}</mt10id>
+  <dtguidance>{escape(schedule)}</dtguidance>
+</db></dbs>
+"""
+
+
+class FakeKopis:
+    def __init__(self, details: dict[str, str] | None = None):
+        self.details = details or {KOPIS_ID: _detail_xml()}
+        self.calls: Counter[str] = Counter()
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        for kopis_id, xml in self.details.items():
+            if path.endswith(f"/pblprfr/{kopis_id}"):
+                self.calls["performance"] += 1
+                return httpx.Response(200, content=xml.encode())
+        if path.endswith(f"/prfplc/{VENUE_ID}"):
+            self.calls["venue"] += 1
+            return httpx.Response(200, content=VENUE_XML.encode())
+        raise AssertionError(f"unexpected KOPIS path: {path}")
+
+
+@pytest.fixture
+def kopis() -> Generator[FakeKopis, None, None]:
+    fake = FakeKopis()
+    kopis_client = KopisClient(api_key="test-key", transport=httpx.MockTransport(fake))
+    app.dependency_overrides[get_kopis_client] = lambda: kopis_client
+    yield fake
+    app.dependency_overrides.pop(get_kopis_client, None)
+
+
+def _fresh_kopis(fake: FakeKopis) -> Callable[[], KopisClient]:
+    return lambda: KopisClient(api_key="test-key", transport=httpx.MockTransport(fake))
+
+
+def _resolve(
+    client: TestClient, start_at: str, kopis_id: str = KOPIS_ID
+) -> httpx.Response:
+    return client.post(
+        "/api/v1/performances/resolve",
+        json={"kopis_id": kopis_id, "scheduled_start_at": start_at},
+    )
+
+
+def _count(db: Session, model) -> int:
+    return db.scalar(select(func.count()).select_from(model))
+
+
+def test_resolve_registers_multi_day_session_with_training_inputs(
+    client: TestClient, kopis: FakeKopis, db_session: Session
+) -> None:
+    response = _resolve(client, "2027-03-13T18:00:00+09:00")
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["kopis_id"] == KOPIS_ID
+    assert datetime.fromisoformat(body["scheduled_start_at"]) == datetime.fromisoformat(
+        "2027-03-13T18:00:00+09:00"
+    )
+    assert body["show_sequence"] == 1
+    assert body["artist_name"] == "ZEROBASEONE"
+    assert body["venue"]["default_exit_min"] is None
+    assert body["ai_input"] == {
+        "artist": "ZEROBASEONE",
+        "artist_source": "model_alias",
+        "tour_name": "HERE & NOW",
+        "tour_name_source": "bracket",
+        "concert_type": "concert",
+        "tour_show_sequence": 2,
+        "tour_show_total": 3,
+        "is_final_show": False,
+        "kopis_synced_at": body["ai_input"]["kopis_synced_at"],
+    }
+    assert kopis.calls == Counter(performance=1, venue=1)
+    assert _count(db_session, Performance) == 1
+
+
+def test_resolve_is_idempotent_without_extra_kopis_calls(
+    client: TestClient, kopis: FakeKopis, db_session: Session
+) -> None:
+    first = _resolve(client, "2027-03-13T18:00:00+09:00")
+    second = _resolve(client, "2027-03-13T09:00:00Z")
+
+    assert first.status_code == 201
+    assert second.status_code == 200
+    assert second.json()["id"] == first.json()["id"]
+    assert second.json()["ai_input"] == first.json()["ai_input"]
+    assert kopis.calls == Counter(performance=1, venue=1)
+    assert _count(db_session, Performance) == 1
+    assert _count(db_session, PerformanceAIInput) == 1
+
+
+def test_resolve_handles_multiple_sessions_per_day(client: TestClient) -> None:
+    fake = FakeKopis(
+        {
+            KOPIS_ID: _detail_xml(
+                start="2027.03.13",
+                end="2027.03.14",
+                schedule="토요일(14:00, 19:00), 일요일(17:00)",
+            )
+        }
+    )
+    app.dependency_overrides[get_kopis_client] = _fresh_kopis(fake)
+
+    matinee = _resolve(client, "2027-03-13T14:00:00+09:00").json()
+    evening = _resolve(client, "2027-03-13T19:00:00+09:00").json()
+    sunday = _resolve(client, "2027-03-14T17:00:00+09:00").json()
+
+    assert [
+        matinee["show_sequence"],
+        evening["show_sequence"],
+        sunday["show_sequence"],
+    ] == [
+        1,
+        2,
+        1,
+    ]
+    assert [
+        item["ai_input"]["tour_show_sequence"] for item in (matinee, evening, sunday)
+    ] == [1, 2, 3]
+    assert [
+        item["ai_input"]["is_final_show"] for item in (matinee, evening, sunday)
+    ] == [
+        False,
+        False,
+        True,
+    ]
+    assert len({matinee["id"], evening["id"], sunday["id"]}) == 3
+
+
+def test_resolve_rejects_session_not_in_kopis_schedule(
+    client: TestClient, kopis: FakeKopis, db_session: Session
+) -> None:
+    response = _resolve(client, "2027-03-13T19:00:00+09:00")
+
+    assert response.status_code == 422
+    error = response.json()
+    assert error["code"] == "INVALID_PERFORMANCE_SESSION"
+    assert error["details"]["available_sessions"] == [
+        "2027-03-12T19:00:00+09:00",
+        "2027-03-13T18:00:00+09:00",
+        "2027-03-14T18:00:00+09:00",
+    ]
+    assert _count(db_session, Performance) == 0
+    assert kopis.calls["venue"] == 0
+
+
+def test_resolve_rejects_unsupported_artist(
+    client: TestClient, db_session: Session
+) -> None:
+    fake = FakeKopis({KOPIS_ID: _detail_xml(name="성시경 연말 콘서트", cast="성시경")})
+    app.dependency_overrides[get_kopis_client] = _fresh_kopis(fake)
+
+    response = _resolve(client, "2027-03-13T18:00:00+09:00")
+
+    assert response.status_code == 422
+    assert response.json()["code"] == "ARTIST_UNSUPPORTED"
+    assert _count(db_session, Performance) == 0
+
+
+def test_detail_uses_resolved_inputs_with_real_model(
+    client: TestClient, kopis: FakeKopis
+) -> None:
+    performance_id = _resolve(client, "2027-03-14T18:00:00+09:00").json()["id"]
+
+    body = client.get(f"/api/v1/performances/{performance_id}").json()
+
+    estimate = body["exit_estimate"]
+    assert body["ai_input"]["is_final_show"] is True
+    assert estimate["prediction_method"] == "baseline3_gbr_weighted"
+    assert estimate["same_tour_history_exists"] is True
+    assert estimate["model_version"] == "matcha-weighted-hybrid-1.0.0"
+    p50 = datetime.fromisoformat(estimate["p50_end_time"])
+    p90 = datetime.fromisoformat(estimate["p90_end_time"])
+    assert datetime.fromisoformat("2027-03-14T18:00:00+09:00") < p50 <= p90
+    assert estimate["default_exit_min"] is None
+    assert estimate["estimated_exit_at"] is None
+
+
+def _legacy_performance(db: Session, artist_name: str, concert_name: str) -> int:
+    venue = Venue(
+        name="올림픽공원 (KSPO DOME(체조경기장))",
+        address="서울특별시 송파구 올림픽로 424",
+        location=WKTElement("POINT(127.1275 37.5192)", srid=4326),
+        kopis_venue_id="FC-LEGACY",
+    )
+    db.add(venue)
+    db.flush()
+    performance = Performance(
+        venue_id=venue.id,
+        artist_name=artist_name,
+        concert_name=concert_name,
+        performance_type="concert",
+        performance_date=date(2027, 3, 13),
+        scheduled_start_at=datetime.fromisoformat("2027-03-13T18:00:00+09:00"),
+        show_sequence=1,
+        kopis_id="PF-LEGACY",
+        status="scheduled",
+    )
+    db.add(performance)
+    db.commit()
+    return performance.id
+
+
+@pytest.fixture
+def model_inputs(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    captured: list[dict] = []
+
+    def capture(model, concert):
+        captured.append(concert)
+        return predict_end_times(model, concert)
+
+    monkeypatch.setattr(end_time_prediction, "predict_end_times", capture)
+    return captured
+
+
+def test_resolved_inputs_are_used_and_cannot_be_overridden(
+    client: TestClient, kopis: FakeKopis, model_inputs: list[dict]
+) -> None:
+    performance_id = _resolve(client, "2027-03-14T18:00:00+09:00").json()["id"]
+    url = f"/api/v1/performances/{performance_id}"
+
+    same = client.get(
+        url,
+        params={
+            "tour_name": "HERE & NOW",
+            "concert_type": "concert",
+            "is_final_show": "true",
+        },
+    )
+    conflict = client.get(url, params={"tour_name": "OTHER TOUR"})
+
+    assert same.status_code == 200
+    assert model_inputs[0]["artist"] == "ZEROBASEONE"
+    assert model_inputs[0]["tour_name"] == "HERE & NOW"
+    assert model_inputs[0]["show_sequence"] == 3
+    assert model_inputs[0]["is_final_show"] is True
+    assert conflict.status_code == 422
+    assert conflict.json()["code"] == "AI_INPUT_CONFLICT"
+    assert conflict.json()["details"]["conflicts"]["tour_name"] == {
+        "query": "OTHER TOUR",
+        "resolved": "HERE & NOW",
+    }
+    assert len(model_inputs) == 1
+
+
+def test_unresolved_performance_requires_resolve_for_prediction(
+    client: TestClient, db_session: Session, model_inputs: list[dict]
+) -> None:
+    performance_id = _legacy_performance(
+        db_session, "제로베이스원", "ZEROBASEONE WORLD TOUR: HERE & NOW [서울]"
+    )
+    url = f"/api/v1/performances/{performance_id}"
+
+    plain = client.get(url)
+    queried = client.get(
+        url,
+        params={
+            "tour_name": "HERE & NOW",
+            "concert_type": "concert",
+            "is_final_show": "false",
+        },
+    )
+
+    assert plain.status_code == 200
+    assert plain.json()["exit_estimate"] is None
+    assert queried.status_code == 422
+    assert queried.json()["code"] == "AI_INPUT_NOT_RESOLVED"
+    assert model_inputs == []
+
+
+class FakeRoute:
+    def __init__(self) -> None:
+        self.departure_at: datetime | None = None
+
+    async def get_future_route(self, **kwargs) -> DrivingRouteResponse:
+        self.departure_at = kwargs["departure_at"]
+        return DrivingRouteResponse(
+            provider="kakao_mobility",
+            departure_at=kwargs["departure_at"],
+            arrival_estimate_at=kwargs["departure_at"] + timedelta(minutes=40),
+            origin_name=kwargs["origin_name"],
+            destination_name=kwargs["destination_name"],
+            origin={
+                "latitude": kwargs["origin_latitude"],
+                "longitude": kwargs["origin_longitude"],
+            },
+            destination={
+                "latitude": kwargs["destination_latitude"],
+                "longitude": kwargs["destination_longitude"],
+            },
+            summary=DrivingRouteSummary(distance_m=10000, duration_sec=2400),
+            route_points=[],
+            navigation_url="https://example.com",
+            note="test",
+        )
+
+
+def _route(client: TestClient, performance_id: int, **params) -> httpx.Response:
+    return client.get(
+        f"/api/v1/performances/{performance_id}/route",
+        params={"destination_latitude": 37.5, "destination_longitude": 127.0, **params},
+    )
+
+
+def test_route_uses_resolved_inputs_and_venue_exit_time(
+    client: TestClient, kopis: FakeKopis, db_session: Session
+) -> None:
+    performance_id = _resolve(client, "2027-03-13T18:00:00+09:00").json()["id"]
+    db_session.execute(update(Venue).values(default_exit_min=25))
+    db_session.commit()
+    fake_route = FakeRoute()
+    app.dependency_overrides[get_kakao_mobility_client] = lambda: fake_route
+
+    response = _route(client, performance_id)
+
+    assert response.status_code == 200
+    estimate = response.json()["exit_estimate"]
+    p90 = datetime.fromisoformat(estimate["p90_end_time"])
+    assert fake_route.departure_at == p90 + timedelta(minutes=25)
+    assert estimate["default_exit_min"] == 25
+
+
+def test_concurrent_persist_retries_after_unique_conflict(
+    test_engine, db_session: Session
+) -> None:
+    factory = sessionmaker(bind=test_engine, autoflush=False, expire_on_commit=False)
+    fake = FakeKopis()
+    kopis_client = KopisClient(api_key="test-key", transport=httpx.MockTransport(fake))
+    detail = asyncio.run(kopis_client.get_performance(KOPIS_ID))
+    venue = asyncio.run(kopis_client.get_venue(VENUE_ID))
+    resolution = build_resolution(
+        detail, datetime.fromisoformat("2027-03-13T18:00:00+09:00")
+    )
+    barrier = threading.Barrier(6)
+
+    def persist() -> tuple[int, bool]:
+        barrier.wait()
+        resolved, created = persist_resolution(
+            factory, detail=detail, venue_detail=venue, resolution=resolution
+        )
+        return resolved.id, created
+
+    with ThreadPoolExecutor(max_workers=6) as executor:
+        results = list(executor.map(lambda _: persist(), range(6)))
+
+    assert len({performance_id for performance_id, _ in results}) == 1
+    assert [created for _, created in results].count(True) == 1
+    assert _count(db_session, Performance) == 1
+    assert _count(db_session, PerformanceAIInput) == 1
+    assert _count(db_session, Venue) == 1
