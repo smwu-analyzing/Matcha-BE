@@ -31,6 +31,37 @@ class KopisPerformanceSearchResponse(BaseModel):
     meta: KopisPerformanceSearchMetaResponse
 
 
+class KopisUpcomingPerformanceMetaResponse(BaseModel):
+    date_from: date
+    date_to: date
+    limit: int
+    source: Literal["kopis"] = "kopis"
+
+
+class KopisUpcomingPerformanceResponse(BaseModel):
+    items: list[KopisPerformanceSearchItemResponse]
+    meta: KopisUpcomingPerformanceMetaResponse
+
+
+class KopisPerformanceSessionResponse(BaseModel):
+    sequence: int
+    scheduled_start_at: datetime | None
+
+
+class KopisPerformanceDateSessionsResponse(BaseModel):
+    performance_date: date
+    sessions: list[KopisPerformanceSessionResponse]
+
+
+class KopisUpcomingPerformanceDetailResponse(
+    KopisPerformanceSearchItemResponse
+):
+    artist_names: list[str]
+    runtime_min: int | None
+    schedule_text: str | None
+    available_dates: list[KopisPerformanceDateSessionsResponse]
+
+
 class KopisPerformanceImportRequest(BaseModel):
     kopis_id: str = Field(
         min_length=1,

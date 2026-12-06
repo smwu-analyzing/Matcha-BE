@@ -135,9 +135,9 @@ def test_search_kopis_performances_returns_normalized_items(
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.params["stdate"] == "20261201"
         assert request.url.params["eddate"] == "20261230"
-        assert request.url.params["cpage"] == "2"
-        assert request.url.params["rows"] == "5"
-        assert request.url.params["shprfnm"] == "샘플 아이돌"
+        assert request.url.params["cpage"] == "1"
+        assert request.url.params["rows"] == "100"
+        assert "shprfnm" not in request.url.params
         assert request.url.params["prfstate"] == "02"
         return _kopis_transport(request)
 
@@ -148,7 +148,7 @@ def test_search_kopis_performances_returns_normalized_items(
         "/api/v1/performances/search",
         params={
             "query": " 샘플 아이돌 ",
-            "page": 2,
+            "page": 1,
             "size": 5,
         },
     )
@@ -170,7 +170,7 @@ def test_search_kopis_performances_returns_normalized_items(
         "meta": {
             "date_from": "2026-12-01",
             "date_to": "2026-12-30",
-            "page": 2,
+            "page": 1,
             "size": 5,
             "has_next": False,
             "search_by": "performance",
@@ -178,6 +178,247 @@ def test_search_kopis_performances_returns_normalized_items(
             "partial": False,
         },
     }
+
+
+@pytest.mark.parametrize(
+    ("query", "concert_name"),
+    [
+        ("world tour", "IVE WORLD TOUR IN SEOUL"),
+        ("월드", "샘플 아이돌 월드 투어"),
+    ],
+)
+def test_performance_search_supports_partial_and_case_insensitive_queries(
+    client: TestClient,
+    query: str,
+    concert_name: str,
+) -> None:
+    search_xml = SEARCH_XML.replace("샘플 아이돌 월드 투어", concert_name)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert "shprfnm" not in request.url.params
+        return httpx.Response(200, content=search_xml.encode())
+
+    kopis_client = _mock_client(httpx.MockTransport(handler))
+    app.dependency_overrides[get_kopis_client] = lambda: kopis_client
+
+    response = client.get(
+        "/api/v1/performances/search",
+        params={"query": query, "search_by": "performance"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["items"][0]["concert_name"] == concert_name
+
+
+def test_performance_search_preserves_overflow_matches_for_next_page(
+    client: TestClient,
+) -> None:
+    items = "".join(
+        f"""<db><mt20id>PF-{index:02d}</mt20id>
+        <prfnm>IVE WORLD TOUR {index:02d}</prfnm>
+        <prfpdfrom>2026.12.01</prfpdfrom>
+        <prfpdto>2026.12.31</prfpdto>
+        <fcltynm>샘플 공연장</fcltynm>
+        <genrenm>대중음악</genrenm><prfstate>공연중</prfstate></db>"""
+        for index in range(30)
+    )
+    response_xml = f"<dbs>{items}</dbs>".encode()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.params["cpage"] == "1"
+        assert request.url.params["rows"] == "100"
+        return httpx.Response(200, content=response_xml)
+
+    kopis_client = _mock_client(httpx.MockTransport(handler))
+    app.dependency_overrides[get_kopis_client] = lambda: kopis_client
+    params = {
+        "query": "world tour",
+        "search_by": "performance",
+        "size": 20,
+    }
+
+    first = client.get(
+        "/api/v1/performances/search",
+        params={**params, "page": 1},
+    )
+    second = client.get(
+        "/api/v1/performances/search",
+        params={**params, "page": 2},
+    )
+
+    assert [item["kopis_id"] for item in first.json()["items"]] == [
+        f"PF-{index:02d}" for index in range(20)
+    ]
+    assert [item["kopis_id"] for item in second.json()["items"]] == [
+        f"PF-{index:02d}" for index in range(20, 30)
+    ]
+    assert first.json()["meta"]["has_next"] is True
+    assert second.json()["meta"]["has_next"] is False
+    assert first.json()["meta"]["partial"] is False
+    assert second.json()["meta"]["partial"] is False
+
+
+def test_search_kopis_performances_supports_upcoming_status(
+    client: TestClient,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.params["prfstate"] == "01"
+        return httpx.Response(
+            200,
+            content=SEARCH_XML.replace("공연중", "공연예정").encode(),
+        )
+
+    kopis_client = _mock_client(httpx.MockTransport(handler))
+    app.dependency_overrides[get_kopis_client] = lambda: kopis_client
+
+    response = client.get(
+        "/api/v1/performances/search",
+        params={"query": "샘플 아이돌", "status": "upcoming"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["items"][0]["status"] == "공연예정"
+    assert response.json()["meta"]["status"] == "upcoming"
+
+
+def test_get_upcoming_performances_returns_nearest_scheduled_concerts(
+    client: TestClient,
+) -> None:
+    request_count = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal request_count
+        request_count += 1
+        assert request.url.params["stdate"] == "20261201"
+        assert request.url.params["eddate"] == "20261230"
+        assert request.url.params["cpage"] == "1"
+        assert request.url.params["rows"] == "100"
+        assert request.url.params["shcate"] == "CCCD"
+        assert request.url.params["prfstate"] == "01"
+        assert "shprfnm" not in request.url.params
+        return httpx.Response(200, content=UPCOMING_XML.encode())
+
+    kopis_client = _mock_client(httpx.MockTransport(handler))
+    app.dependency_overrides[get_kopis_client] = lambda: kopis_client
+
+    response = client.get(
+        "/api/v1/performances/upcoming",
+        params={"limit": 3},
+    )
+    cached_response = client.get(
+        "/api/v1/performances/upcoming",
+        params={"limit": 5},
+    )
+
+    assert response.status_code == 200
+    assert cached_response.status_code == 200
+    assert request_count == 1
+    body = response.json()
+    assert [item["kopis_id"] for item in body["items"]] == [
+        "PF-SOON",
+        "PF-LATER",
+    ]
+    assert body["meta"] == {
+        "date_from": "2026-12-01",
+        "date_to": "2026-12-30",
+        "limit": 3,
+        "source": "kopis",
+    }
+
+
+def test_get_upcoming_performance_detail_returns_dates_and_sessions(
+    client: TestClient,
+) -> None:
+    kopis_client = _mock_client(httpx.MockTransport(_kopis_transport))
+    app.dependency_overrides[get_kopis_client] = lambda: kopis_client
+
+    response = client.get("/api/v1/performances/kopis/PF123456")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["kopis_id"] == "PF123456"
+    assert body["artist_names"] == ["샘플 아이돌"]
+    assert body["runtime_min"] == 150
+    assert body["schedule_text"] == "목요일(19:00), 금요일(18:00)"
+    assert body["poster_url"] == "https://example.com/detail-poster.jpg"
+    assert body["available_dates"] == [
+        {
+            "performance_date": "2026-12-10",
+            "sessions": [
+                {
+                    "sequence": 1,
+                    "scheduled_start_at": "2026-12-10T19:00:00+09:00",
+                }
+            ],
+        },
+        {
+            "performance_date": "2026-12-11",
+            "sessions": [
+                {
+                    "sequence": 1,
+                    "scheduled_start_at": "2026-12-11T18:00:00+09:00",
+                }
+            ],
+        },
+    ]
+
+
+def test_get_performance_detail_includes_date_with_unknown_start_time(
+    client: TestClient,
+) -> None:
+    detail_xml = PERFORMANCE_XML.replace(
+        "목요일(19:00), 금요일(18:00)",
+        "목요일(19:00)",
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("/pblprfr/PF123456")
+        return httpx.Response(200, content=detail_xml.encode())
+
+    kopis_client = _mock_client(httpx.MockTransport(handler))
+    app.dependency_overrides[get_kopis_client] = lambda: kopis_client
+
+    response = client.get("/api/v1/performances/kopis/PF123456")
+
+    assert response.status_code == 200
+    assert response.json()["available_dates"][1] == {
+        "performance_date": "2026-12-11",
+        "sessions": [
+            {
+                "sequence": 1,
+                "scheduled_start_at": None,
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("query", "cast"),
+    [
+        ("플네임", "더 플네임 밴드"),
+        ("iV", "IVE"),
+    ],
+)
+def test_artist_match_supports_partial_and_case_insensitive_queries(
+    query: str,
+    cast: str,
+) -> None:
+    normalized_query = KopisClient._normalize_artist_name(query)
+
+    assert KopisClient._cast_matches_artist(cast, {normalized_query})
+
+
+@pytest.mark.parametrize("limit", [2, 6])
+def test_get_upcoming_performances_rejects_limit_outside_home_range(
+    client: TestClient,
+    limit: int,
+) -> None:
+    response = client.get(
+        "/api/v1/performances/upcoming",
+        params={"limit": limit},
+    )
+
+    assert response.status_code == 422
 
 
 def test_search_kopis_performances_by_artist_uses_aliases_and_detail_cache(

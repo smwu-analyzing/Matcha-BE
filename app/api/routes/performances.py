@@ -148,6 +148,38 @@ def read_performances(
                 "date_from": date_from.isoformat(),
                 "date_to": date_to.isoformat(),
             },
+async def read_upcoming_performance_detail(
+    kopis_id: Annotated[
+        str,
+        Path(min_length=1, max_length=50, description="KOPIS 공연 식별자"),
+    ],
+    client: Annotated[KopisClient, Depends(get_kopis_client)],
+) -> KopisUpcomingPerformanceDetailResponse:
+    detail = await client.get_performance(kopis_id)
+    schedule = parse_kopis_schedule(
+        start_date=detail.start_date,
+        end_date=detail.end_date,
+        schedule=detail.schedule,
+    )
+    available_dates = [
+        KopisPerformanceDateSessionsResponse(
+            performance_date=performance_date,
+            sessions=(
+                [
+                    KopisPerformanceSessionResponse(
+                        sequence=sequence,
+                        scheduled_start_at=start_at,
+                    )
+                    for sequence, start_at in enumerate(start_times, start=1)
+                ]
+                if start_times
+                else [
+                    KopisPerformanceSessionResponse(
+                        sequence=1,
+                        scheduled_start_at=None,
+                    )
+                ]
+            ),
         )
 
     return list_performances(

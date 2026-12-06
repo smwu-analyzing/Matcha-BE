@@ -49,12 +49,12 @@ def parse_kopis_schedule(
     end_date: date,
     schedule: str | None,
 ) -> dict[date, list[datetime]]:
-    if schedule is None or end_date < start_date:
+    if end_date < start_date:
         return {}
 
     sessions: defaultdict[date, set[datetime]] = defaultdict(set)
     dates = list(_date_range(start_date, end_date))
-    for match in _SCHEDULE_RULE.finditer(schedule):
+    for match in _SCHEDULE_RULE.finditer(schedule or ""):
         weekdays = _parse_weekdays(match.group("label"))
         times = _parse_times(match.group("times"))
         for performance_date in dates:
@@ -66,8 +66,8 @@ def parse_kopis_schedule(
                 )
 
     return {
-        performance_date: sorted(start_times)
-        for performance_date, start_times in sorted(sessions.items())
+        performance_date: sorted(sessions.get(performance_date, set()))
+        for performance_date in dates
     }
 
 

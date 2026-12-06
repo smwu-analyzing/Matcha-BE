@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -35,6 +35,11 @@ class Settings(BaseSettings):
     kopis_detail_cache_max_entries: int = Field(default=500, ge=1)
     kopis_artist_detail_concurrency: int = Field(default=5, ge=1, le=20)
     kopis_artist_aliases: dict[str, list[str]] = Field(default_factory=dict)
+    firebase_project_id: str = ""
+    firebase_service_account_json: SecretStr | None = None
+    notification_dispatch_batch_size: int = Field(default=100, ge=1, le=500)
+    notification_retry_delay_seconds: int = Field(default=60, ge=1, le=3600)
+    notification_claim_timeout_seconds: int = Field(default=300, ge=30, le=3600)
     debug: bool = False
 
     def get_cors_allowed_origins(self) -> list[str]:

@@ -13,6 +13,7 @@ def test_openapi_documents_current_api_contract(client: TestClient) -> None:
         "공연",
         "공연장",
         "장소",
+        "알림",
     ]
 
     paths = document["paths"]
@@ -26,6 +27,8 @@ def test_openapi_documents_current_api_contract(client: TestClient) -> None:
         "/api/v1/performances/{performance_id}/route",
         "/api/v1/venues/{venue_id}",
         "/api/v1/places/search",
+        "/api/v1/notification-preferences/{installation_id}",
+        "/api/v1/push-installations/{installation_id}",
     }
 
     import_operation = paths["/api/v1/performances/import"]["post"]
