@@ -5,7 +5,8 @@ import httpx
 import pytest
 
 from app.clients.odsay import OdsayClient
-from app.services.last_train import check_last_train
+from app.services.exit_recommendation import recommend_exit
+from app.services.last_train import LastTrainCheck, check_last_train
 
 SEOUL = ZoneInfo("Asia/Seoul")
 EXIT_AT = datetime(2026, 12, 12, 23, 40, tzinfo=SEOUL)
@@ -104,6 +105,17 @@ async def test_next_candidate_is_checked_on_holiday_schedule():
 
 
 @pytest.mark.anyio
+async def test_missed_candidates_prefer_latest_leave_time():
+    near = _path(WALK, {**SUBWAY, "startID": 9999}, WALK)
+    far = _path({"trafficType": 3, "sectionTime": 30}, {**SUBWAY, "startID": 7777}, WALK)
+
+    result = await _check(_client([far, near], [], "23:47:00"))
+
+    assert result.status == "missed"
+    assert result.path.legs[1].start_id == 9999
+
+
+@pytest.mark.anyio
 async def test_bus_route_and_provider_error_are_unknown():
     seen: list[httpx.Request] = []
     result = await _check(_client([_path(WALK, BUS)], seen))
@@ -130,3 +142,36 @@ async def test_bus_route_and_provider_error_are_unknown():
     )
     assert (await _check(flaky)).reason == "ODSAY_INVALID_RESPONSE"
     assert (await _check(flaky)).reason == "BUS_ROUTE"
+
+
+@pytest.mark.parametrize(
+    ("departure", "risk", "recommended"),
+    [
+        ((22, 0), "safe", (21, 40)),
+        ((21, 50), "caution", (21, 32)),
+        ((21, 30), "warn", (21, 12)),
+        ((21, 10), "danger", (20, 52)),
+        (None, "unknown", None),
+    ],
+)
+def test_exit_risk_follows_end_time_percentiles(departure, risk, recommended):
+    estimate = {
+        "p50_end_time": "2026-12-12T21:00:00+09:00",
+        "p80_end_time": "2026-12-12T21:20:00+09:00",
+        "p90_end_time": "2026-12-12T21:40:00+09:00",
+        "default_exit_min": 10,
+    }
+    exit_at = datetime(2026, 12, 12, 21, 50, tzinfo=SEOUL)
+    check = LastTrainCheck(
+        status="unknown",
+        reason=None,
+        path=None,
+        station_arrival_at=None if departure is None else datetime(2026, 12, 12, 21, 58, tzinfo=SEOUL),
+        last_departure_at=None if departure is None else datetime(2026, 12, 12, *departure, tzinfo=SEOUL),
+    )
+
+    result = recommend_exit(estimate, check, exit_at)
+
+    assert result["risk"] == risk
+    expected = None if recommended is None else datetime(2026, 12, 12, *recommended, tzinfo=SEOUL)
+    assert result["recommended_exit_at"] == expected

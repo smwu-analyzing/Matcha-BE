@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 
 from app.api.routes import (
+    exit_recommendations,
     health,
     notifications,
     performances,
@@ -20,6 +21,11 @@ api_router.include_router(
 api_router.include_router(venues.router, prefix="/venues", tags=["공연장"])
 api_router.include_router(places.router, prefix="/places", tags=["장소"])
 api_router.include_router(transit.router, prefix="/routes", tags=["경로"])
+api_router.include_router(
+    exit_recommendations.router,
+    prefix="/exit-recommendations",
+    tags=["경로"],
+)
 api_router.include_router(
     notifications.router,
     prefix="/notification-preferences",
