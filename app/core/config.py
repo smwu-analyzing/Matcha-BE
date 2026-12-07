@@ -28,6 +28,10 @@ class Settings(BaseSettings):
     kakao_transit_timeout_seconds: float = 8.0
     kakao_mobility_api_base_url: str = "https://apis-navi.kakaomobility.com"
     kakao_mobility_timeout_seconds: float = 8.0
+    odsay_api_key: str = ""
+    odsay_api_base_url: str = "https://api.odsay.com/v1/api"
+    odsay_timeout_seconds: float = 8.0
+    odsay_cache_ttl_seconds: float = Field(default=43200.0, ge=0)
     kopis_api_key: str = ""
     kopis_import_api_key: str = ""
     kopis_api_base_url: str = "https://kopis.or.kr/openApi/restful"
