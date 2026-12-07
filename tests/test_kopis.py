@@ -402,6 +402,48 @@ def test_get_upcoming_performance_detail_returns_dates_and_sessions(
     ]
 
 
+def test_get_performance_detail_infers_artist_from_concert_title_when_cast_empty(
+    client: TestClient,
+) -> None:
+    detail_xml = PERFORMANCE_XML.replace(
+        "샘플 아이돌 월드 투어",
+        "THE BOYZ CONCERT: ZENERATION Ⅲ",
+    ).replace("<prfcast>샘플 아이돌</prfcast>", "<prfcast></prfcast>")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("/pblprfr/PF123456")
+        return httpx.Response(200, content=detail_xml.encode())
+
+    kopis_client = _mock_client(httpx.MockTransport(handler))
+    app.dependency_overrides[get_kopis_client] = lambda: kopis_client
+
+    response = client.get("/api/v1/performances/kopis/PF123456")
+
+    assert response.status_code == 200
+    assert response.json()["artist_names"] == ["THE BOYZ"]
+
+
+def test_get_performance_detail_does_not_guess_artist_from_ambiguous_title(
+    client: TestClient,
+) -> None:
+    detail_xml = PERFORMANCE_XML.replace(
+        "샘플 아이돌 월드 투어",
+        "연말 특별 콘서트",
+    ).replace("<prfcast>샘플 아이돌</prfcast>", "<prfcast></prfcast>")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("/pblprfr/PF123456")
+        return httpx.Response(200, content=detail_xml.encode())
+
+    kopis_client = _mock_client(httpx.MockTransport(handler))
+    app.dependency_overrides[get_kopis_client] = lambda: kopis_client
+
+    response = client.get("/api/v1/performances/kopis/PF123456")
+
+    assert response.status_code == 200
+    assert response.json()["artist_names"] == []
+
+
 def test_get_performance_detail_includes_date_with_unknown_start_time(
     client: TestClient,
 ) -> None:
@@ -445,6 +487,16 @@ def test_artist_match_supports_partial_and_case_insensitive_queries(
     normalized_query = KopisClient._normalize_artist_name(query)
 
     assert KopisClient._cast_matches_artist(cast, {normalized_query})
+
+
+def test_artist_match_infers_artist_from_concert_title_when_cast_empty() -> None:
+    normalized_query = KopisClient._normalize_artist_name("the boyz")
+
+    assert KopisClient._cast_matches_artist(
+        None,
+        {normalized_query},
+        concert_name="THE BOYZ CONCERT: ZENERATION Ⅲ",
+    )
 
 
 @pytest.mark.parametrize("limit", [2, 6])

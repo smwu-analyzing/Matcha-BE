@@ -46,7 +46,9 @@ uv run alembic upgrade head
 
 공연 선택 화면은 `/performances/upcoming` 또는 `/performances/search`에서
 `kopis_id`를 받은 뒤 `/performances/kopis/{kopis_id}`로 날짜와 회차를
-조회합니다. 예정 공연 검색은 `status=upcoming`을 사용합니다. 사용자가
+조회합니다. 상세의 `artist_names`는 KOPIS 출연진을 사용하며, 출연진이 비어 있고
+공연명이 명확한 영문 `ARTIST CONCERT` 형식이면 공연명에서 보완합니다. 예정 공연
+검색은 `status=upcoming`을 사용합니다. 사용자가
 회차를 선택한 다음 귀가 설정 화면에서는 `/places/search`로 목적지를
 검색합니다.
 

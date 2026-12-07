@@ -18,6 +18,7 @@ from app.schemas.kopis import (
     KopisUpcomingPerformanceMetaResponse,
     KopisUpcomingPerformanceResponse,
 )
+from app.services.kopis_schedule import parse_kopis_artist_names
 
 
 @dataclass(frozen=True)
@@ -275,7 +276,11 @@ class KopisClient:
             if candidate.genre == "대중음악"
             and candidate.status == provider_status_label
             and detail.status == provider_status_label
-            and self._cast_matches_artist(detail.cast, aliases)
+            and self._cast_matches_artist(
+                detail.cast,
+                aliases,
+                concert_name=detail.concert_name,
+            )
         ]
         has_next = len(candidates) == scan_size
         return KopisPerformanceSearchResponse(
@@ -509,11 +514,24 @@ class KopisClient:
         return {normalized_query} if normalized_query else set()
 
     @classmethod
-    def _cast_matches_artist(cls, cast: str | None, aliases: set[str]) -> bool:
-        if cast is None or not aliases:
+    def _cast_matches_artist(
+        cls,
+        cast: str | None,
+        aliases: set[str],
+        *,
+        concert_name: str | None = None,
+    ) -> bool:
+        if not aliases:
             return False
-        normalized_cast = re.sub(r"<br\s*/?>", ",", cast, flags=re.IGNORECASE)
-        cast_names = re.split(r"[,/·|;\n()\[\]]+", normalized_cast)
+        artist_names = parse_kopis_artist_names(
+            cast,
+            concert_name=concert_name,
+        )
+        cast_names = [
+            part
+            for artist_name in artist_names
+            for part in re.split(r"[()\[\]]+", artist_name)
+        ]
         normalized_cast_names = {
             cls._normalize_artist_name(name) for name in cast_names if name.strip()
         }

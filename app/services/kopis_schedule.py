@@ -20,6 +20,10 @@ _SCHEDULE_RULE = re.compile(
     r"\s*\((?P<times>[^)]*)\)"
 )
 _TIME = re.compile(r"(?<!\d)(?P<hour>\d{1,2}):(?P<minute>\d{2})(?!\d)")
+_ARTIST_CONCERT_TITLE = re.compile(
+    r"^\s*(?P<artist>[A-Z0-9][A-Z0-9&'+.\-\s]{0,79}?)"
+    r"\s+CONCERT(?=\s*[:：-]|$)"
+)
 
 
 def parse_kopis_runtime_minutes(runtime: str | None) -> int | None:
@@ -35,12 +39,21 @@ def parse_kopis_runtime_minutes(runtime: str | None) -> int | None:
     return total or None
 
 
-def parse_kopis_artist_names(cast: str | None) -> list[str]:
-    if cast is None:
-        return []
-    normalized = re.sub(r"<br\s*/?>", ",", cast, flags=re.IGNORECASE)
+def parse_kopis_artist_names(
+    cast: str | None,
+    *,
+    concert_name: str | None = None,
+) -> list[str]:
+    normalized = re.sub(r"<br\s*/?>", ",", cast or "", flags=re.IGNORECASE)
     names = [name.strip() for name in re.split(r"[,/·|;\n]+", normalized)]
-    return list(dict.fromkeys(name for name in names if name))
+    parsed_names = list(dict.fromkeys(name for name in names if name))
+    if parsed_names or concert_name is None:
+        return parsed_names
+
+    title_match = _ARTIST_CONCERT_TITLE.match(concert_name)
+    if title_match is None:
+        return []
+    return [title_match.group("artist").strip()]
 
 
 def parse_kopis_schedule(
