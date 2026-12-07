@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import pytest
 
-from app.clients.odsay import OdsayClient
+from app.clients.odsay import OdsayClient, OdsayPath
 from app.services.exit_recommendation import recommend_exit
 from app.services.last_train import LastTrainCheck, check_last_train
 
@@ -175,3 +175,25 @@ def test_exit_risk_follows_end_time_percentiles(departure, risk, recommended):
     assert result["risk"] == risk
     expected = None if recommended is None else datetime(2026, 12, 12, *recommended, tzinfo=SEOUL)
     assert result["recommended_exit_at"] == expected
+
+
+def test_train_departure_can_limit_exit_time():
+    estimate = {
+        "p50_end_time": "2026-12-12T21:00:00+09:00",
+        "p80_end_time": "2026-12-12T21:20:00+09:00",
+        "p90_end_time": "2026-12-12T21:40:00+09:00",
+        "default_exit_min": 10,
+    }
+    check = LastTrainCheck(
+        status="available",
+        reason=None,
+        path=OdsayPath(path_type=1, total_minutes=30, payment=None, legs=()),
+        station_arrival_at=datetime(2026, 12, 12, 21, 58, tzinfo=SEOUL),
+        last_departure_at=datetime(2026, 12, 12, 22, 0, tzinfo=SEOUL),
+    )
+    train = datetime(2026, 12, 12, 22, 20, tzinfo=SEOUL)
+
+    result = recommend_exit(estimate, check, datetime(2026, 12, 12, 21, 50, tzinfo=SEOUL), train)
+
+    assert (result["risk"], result["limited_by"]) == ("caution", "train")
+    assert result["recommended_exit_at"] == datetime(2026, 12, 12, 21, 30, tzinfo=SEOUL)

@@ -52,6 +52,7 @@ def get_odsay_client(
     summary="권장 퇴장 시각 조회",
     description=(
         "AI 퇴장 예상 시각과 지하철 막차 시간표를 비교해 막차 위험도와 권장 퇴장 시각을 반환합니다. "
+        "train_departure_at을 보내면 기차 출발 시각도 함께 고려합니다. "
         "막차를 확인할 수 없으면 risk=unknown으로 응답합니다."
     ),
     responses={
@@ -96,8 +97,9 @@ async def create_exit_recommendation(
     return ExitRecommendationResponse(
         performance_id=body.performance_id,
         destination=body.destination,
+        train_departure_at=body.train_departure_at,
         exit_estimate=exit_estimate,
-        **recommend_exit(exit_estimate, check, exit_at),
+        **recommend_exit(exit_estimate, check, exit_at, body.train_departure_at),
         last_train=LastTrainResponse(
             status=check.status,
             reason=check.reason,
