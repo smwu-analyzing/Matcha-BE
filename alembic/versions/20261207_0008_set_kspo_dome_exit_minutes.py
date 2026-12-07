@@ -23,7 +23,4 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute(
-        "UPDATE venues SET default_exit_min = NULL "
-        "WHERE kopis_venue_id = 'FC001247' AND default_exit_min = 10"
-    )
+    pass

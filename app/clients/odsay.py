@@ -1,6 +1,7 @@
+from collections.abc import Callable
 from dataclasses import dataclass
 from time import monotonic
-from typing import Any
+from typing import Any, TypeVar
 
 import httpx
 from fastapi import status
@@ -9,6 +10,7 @@ from app.core.exceptions import APIError
 
 _MODES = {1: "subway", 2: "bus", 3: "walk"}
 _NO_ROUTE_CODES = {"3", "4", "5", "6", "-98", "-99"}
+T = TypeVar("T")
 
 
 @dataclass(frozen=True)
@@ -61,7 +63,7 @@ class OdsayClient:
         self.timeout_seconds = timeout_seconds
         self.cache_ttl_seconds = cache_ttl_seconds
         self.transport = transport
-        self._cache: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+        self._cache: dict[tuple[Any, ...], tuple[float, Any]] = {}
 
     async def search_paths(
         self,
@@ -78,11 +80,7 @@ class OdsayClient:
             "EY": round(destination_latitude, 6),
             "SearchType": 0,
         }
-        result = await self._get("searchPubTransPathT", params)
-        try:
-            return [self._parse_path(item) for item in result["path"]]
-        except (KeyError, TypeError, ValueError) as exc:
-            raise self._invalid_response() from exc
+        return await self._get("searchPubTransPathT", params, self._parse_paths)
 
     async def get_last_trains(
         self,
@@ -97,15 +95,14 @@ class OdsayClient:
             "MODE": 4,
             "DAY": day,
         }
-        result = await self._get("subwayPathSchedule", params)
-        try:
-            if str(result.get("notificationCode", "0")) == "2":
-                return ()
-            return tuple(self._parse_last_train(item) for item in result.get("path") or [])
-        except (KeyError, TypeError, ValueError) as exc:
-            raise self._invalid_response() from exc
+        return await self._get("subwayPathSchedule", params, self._parse_last_trains)
 
-    async def _get(self, endpoint: str, params: dict[str, Any]) -> dict[str, Any]:
+    async def _get(
+        self,
+        endpoint: str,
+        params: dict[str, Any],
+        parse: Callable[[dict[str, Any]], T],
+    ) -> T:
         cache_key = (endpoint, *sorted(params.items()))
         cached = self._cache.get(cache_key)
         if cached is not None and cached[0] > monotonic():
@@ -173,9 +170,13 @@ class OdsayClient:
         result = payload.get("result")
         if not isinstance(result, dict):
             raise self._invalid_response()
+        try:
+            parsed = parse(result)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise self._invalid_response() from exc
         if self.cache_ttl_seconds > 0:
-            self._cache[cache_key] = (monotonic() + self.cache_ttl_seconds, result)
-        return result
+            self._cache[cache_key] = (monotonic() + self.cache_ttl_seconds, parsed)
+        return parsed
 
     @staticmethod
     def _error_code(error: Any) -> str | None:
@@ -192,6 +193,16 @@ class OdsayClient:
             message="ODsay 응답을 처리할 수 없습니다.",
             details={"provider": "odsay"},
         )
+
+    @staticmethod
+    def _parse_paths(result: dict[str, Any]) -> list[OdsayPath]:
+        return [OdsayClient._parse_path(item) for item in result["path"]]
+
+    @staticmethod
+    def _parse_last_trains(result: dict[str, Any]) -> tuple[OdsayLastTrain, ...]:
+        if str(result.get("notificationCode", "0")) == "2":
+            return ()
+        return tuple(OdsayClient._parse_last_train(item) for item in result.get("path") or [])
 
     @staticmethod
     def _parse_last_train(item: Any) -> OdsayLastTrain:

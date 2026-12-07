@@ -122,3 +122,11 @@ async def test_bus_route_and_provider_error_are_unknown():
     failed = _path(WALK, {**SUBWAY, "startID": 8888}, WALK)
     result = await _check(_client([missed, failed], []))
     assert (result.status, result.reason) == ("unknown", "ODSAY_API_ERROR")
+
+    responses = [{"result": {}}, {"result": {"path": [_path(WALK, BUS)]}}]
+    flaky = OdsayClient(
+        api_key="test-key",
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=responses.pop(0))),
+    )
+    assert (await _check(flaky)).reason == "ODSAY_INVALID_RESPONSE"
+    assert (await _check(flaky)).reason == "BUS_ROUTE"
