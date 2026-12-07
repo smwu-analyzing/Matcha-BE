@@ -407,6 +407,8 @@ def test_ai_exit_notification_rejects_disabled_setting_and_missing_exit_time(
     notification_now: None,
 ) -> None:
     performance_id = _resolve(client, "2027-03-13T18:00:00+09:00").json()["id"]
+    db_session.execute(update(Venue).values(default_exit_min=None))
+    db_session.commit()
     installation_id = uuid4()
     _register_notifications(client, installation_id, exit_enabled=False)
     path = f"/api/v1/performances/{performance_id}/notifications/exit"
