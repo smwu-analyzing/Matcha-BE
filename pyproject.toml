@@ -19,6 +19,7 @@ dependencies = [
     "psycopg[binary]>=3.2.0",
     "pydantic-settings>=2.7.0",
     "sqlalchemy>=2.0.36",
+    "holidays>=0.110",
 ]
 
 [dependency-groups]

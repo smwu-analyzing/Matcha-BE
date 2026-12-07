@@ -123,7 +123,7 @@ def test_resolve_registers_multi_day_session_with_training_inputs(
     )
     assert body["show_sequence"] == 1
     assert body["artist_name"] == "ZEROBASEONE"
-    assert body["venue"]["default_exit_min"] is None
+    assert body["venue"]["default_exit_min"] == 10
     assert body["ai_input"] == {
         "artist": "ZEROBASEONE",
         "artist_source": "model_alias",
@@ -274,8 +274,8 @@ def test_detail_uses_resolved_inputs_with_real_model(
     p50 = datetime.fromisoformat(estimate["p50_end_time"])
     p90 = datetime.fromisoformat(estimate["p90_end_time"])
     assert datetime.fromisoformat("2027-03-14T18:00:00+09:00") < p50 <= p90
-    assert estimate["default_exit_min"] is None
-    assert estimate["estimated_exit_at"] is None
+    assert estimate["default_exit_min"] == 10
+    assert datetime.fromisoformat(estimate["estimated_exit_at"]) == p90 + timedelta(minutes=10)
 
 
 def _register_notifications(
