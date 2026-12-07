@@ -3,6 +3,7 @@ from functools import lru_cache
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request, status
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from app.api.routes.performances import _estimate_exit
@@ -46,6 +47,29 @@ def get_odsay_client(
     )
 
 
+def _load_exit_estimate(db: Session, request: Request, performance_id: int):
+    try:
+        performance = get_performance(db, performance_id)
+        if performance is None:
+            raise APIError(
+                status_code=status.HTTP_404_NOT_FOUND,
+                code="RESOURCE_NOT_FOUND",
+                message="공연 회차를 찾을 수 없습니다.",
+                details={"resource": "performance", "id": performance_id},
+            )
+        exit_estimate = _estimate_exit(db, request, performance_id, {}, required=True)
+    finally:
+        db.rollback()
+    if not exit_estimate or not exit_estimate.get("estimated_exit_at"):
+        raise APIError(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            code="EXIT_TIME_NOT_AVAILABLE",
+            message="공연장의 기본 퇴장 소요 시간이 등록되어 있지 않아 퇴장 시각을 계산할 수 없습니다.",
+            details={"performance_id": performance_id},
+        )
+    return performance, exit_estimate
+
+
 @router.post(
     "",
     response_model=ExitRecommendationResponse,
@@ -67,23 +91,9 @@ async def create_exit_recommendation(
     db: Annotated[Session, Depends(get_db)],
     client: Annotated[OdsayClient, Depends(get_odsay_client)],
 ) -> ExitRecommendationResponse:
-    performance = get_performance(db, body.performance_id)
-    if performance is None:
-        raise APIError(
-            status_code=status.HTTP_404_NOT_FOUND,
-            code="RESOURCE_NOT_FOUND",
-            message="공연 회차를 찾을 수 없습니다.",
-            details={"resource": "performance", "id": body.performance_id},
-        )
-
-    exit_estimate = _estimate_exit(db, request, body.performance_id, {}, required=True)
-    if not exit_estimate or not exit_estimate.get("estimated_exit_at"):
-        raise APIError(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            code="EXIT_TIME_NOT_AVAILABLE",
-            message="공연장의 기본 퇴장 소요 시간이 등록되어 있지 않아 퇴장 시각을 계산할 수 없습니다.",
-            details={"performance_id": body.performance_id},
-        )
+    performance, exit_estimate = await run_in_threadpool(
+        _load_exit_estimate, db, request, body.performance_id
+    )
 
     exit_at = datetime.fromisoformat(exit_estimate["estimated_exit_at"])
     check = await check_last_train(

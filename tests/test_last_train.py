@@ -143,6 +143,20 @@ async def test_bus_route_and_provider_error_are_unknown():
     assert (await _check(flaky)).reason == "ODSAY_INVALID_RESPONSE"
     assert (await _check(flaky)).reason == "BUS_ROUTE"
 
+    small = OdsayClient(
+        api_key="test-key",
+        cache_max_entries=1,
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json={"result": {"path": []}})),
+    )
+    for longitude in (127.0, 127.1):
+        await small.search_paths(
+            origin_latitude=37.5,
+            origin_longitude=longitude,
+            destination_latitude=37.6,
+            destination_longitude=127.2,
+        )
+    assert len(small._cache) == 1
+
 
 @pytest.mark.parametrize(
     ("departure", "risk", "recommended"),

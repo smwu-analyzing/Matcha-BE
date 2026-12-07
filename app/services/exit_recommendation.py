@@ -54,7 +54,7 @@ def route_legs(check: LastTrainCheck) -> list[dict]:
         return []
     legs = check.path.legs
     subway = [index for index, leg in enumerate(legs) if leg.mode == "subway"]
-    if check.last_train is None or not subway:
+    if check.last_train is None or not check.last_train.legs or not subway:
         return [_search_leg(leg) for leg in legs]
 
     trains = [
