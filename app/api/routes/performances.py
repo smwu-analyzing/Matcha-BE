@@ -221,7 +221,10 @@ async def read_upcoming_performance_detail(
         genre=detail.genre,
         status=detail.status,
         poster_url=detail.poster_url,
-        artist_names=parse_kopis_artist_names(detail.cast),
+        artist_names=parse_kopis_artist_names(
+            detail.cast,
+            concert_name=detail.concert_name,
+        ),
         runtime_min=parse_kopis_runtime_minutes(detail.runtime),
         schedule_text=detail.schedule,
         available_dates=available_dates,
