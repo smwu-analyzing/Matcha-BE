@@ -40,6 +40,14 @@ uv run alembic upgrade head
 - `GET /api/v1/push-installations/{installation_id}`: FCM 설치 등록 상태 조회
 - `PUT /api/v1/push-installations/{installation_id}`: FCM Installation ID 등록·갱신
 - `DELETE /api/v1/push-installations/{installation_id}`: FCM 설치 등록 해제
+- `POST /api/v1/performances/{performance_id}/notifications/exit`: AI 예상 퇴장 시각 알림 예약·갱신
+- `DELETE /api/v1/performances/{performance_id}/notifications/exit/{installation_id}`: AI 예상 퇴장 시각 알림 취소
+- `POST /api/v1/performances/{performance_id}/notifications/last-train-risk`: ODsay 막차 위험 분석 및 알림 예약·갱신
+- `DELETE /api/v1/performances/{performance_id}/notifications/last-train-risk/{installation_id}`: 막차 위험 알림 취소
+
+요청 본문·경로·쿼리 검증 실패는 `422 REQUEST_VALIDATION_ERROR`로 반환합니다.
+응답은 다른 API 오류와 동일하게 `code`, `message`, `details` 구조를 사용하며,
+민감한 요청 원문은 오류 상세에 포함하지 않습니다.
 
 홈 공연 목록은 기본 15분 동안 프로세스 메모리에 캐시하며
 `KOPIS_UPCOMING_CACHE_TTL_SECONDS`로 조정할 수 있습니다.
@@ -58,14 +66,32 @@ UUID를 `installation_id`로 사용합니다. 퇴장 알림과 막차 위험 알
 선택합니다. 이 API는 설정만 저장하며 FCM 기기 등록, 알림 예약과 실제 발송은
 별도 구성으로 관리합니다.
 
-막차 위험 알림 예약 타입은 `last_train_risk`입니다. 귀가 분석 결과에서 관람을
-이어가면 막차를 놓칠 위험이 있다고 판단한 경우, 해당 기준 시각과 함께 내부
-`schedule_notification`에 전달합니다.
+막차 위험 알림 예약 타입은 `last_train_risk`입니다. 예약 API는 목적지 좌표를 받아
+ODsay의 대중교통 경로 후보와 운행일별 지하철 막차 시간표를 조회하고, AI P50·P80·P90
+종료 예상과 공연장 퇴장·첫 역 도보 시간을 비교합니다. `caution`, `warn`, `danger`이면
+권장 퇴장 시각을 기준으로 예약하고, 같은 공연·설치 UUID의 미발송 예약은 갱신합니다.
+다시 계산한 결과가 `safe`이면 대기 중인 위험 알림을 취소하며 `scheduled=false`를
+반환합니다. 경로가 버스뿐이거나 막차 시간표를 확인할 수 없는 `unknown` 결과는 기존
+예약을 변경하지 않고 `LAST_TRAIN_RISK_NOT_AVAILABLE` 오류를 반환합니다.
 
 FCM 등록 API는 Firebase Installation ID(FID)를 저장하지만 응답에는 반환하지
-않습니다. 알림 예약은 공개 API로 받지 않고 귀가 분석 서비스가
-`schedule_notification`을 호출해 생성합니다. 동일한 중복 방지 키의 미발송 예약은
-새 기준 시각으로 갱신됩니다.
+않습니다. 예약 생성은 공통 `schedule_notification` 서비스를 사용하며, 동일한 중복 방지
+키의 미발송 예약은 새 기준 시각으로 갱신됩니다.
+
+회차 확정과 AI 연동이 끝난 공연은 `POST
+/performances/{performance_id}/notifications/exit`로 퇴장 알림을 예약할 수 있습니다.
+요청에는 브라우저 `installation_id`와 선택적인 HTTPS `click_url`을 전달합니다. 서버는
+AI P90 종료 예상 시각에 공연장 기본 퇴장 소요 시간을 더한 `estimated_exit_at`을 기준으로
+설치별 5분·10분·20분 전 설정을 적용합니다. 같은 공연 회차와 설치 UUID로 다시 요청하면
+미발송 예약을 중복 생성하지 않고 최신 AI 결과와 설정으로 갱신합니다. 알림 설정이나 활성
+FCM 설치가 없거나 퇴장 알림이 꺼져 있으면 `409`를 반환합니다.
+
+막차 위험 예약 요청에는 브라우저 `installation_id`, 목적지의 WGS84 위도·경도·표시명과
+선택적인 HTTPS `click_url`을 전달합니다. ODsay 결과는 실시간 열차 위치가 아니라 현재
+경로 후보와 날짜별 막차 시간표이므로, 운행 장애나 임시 시간표 변경까지 보장하지 않습니다.
+운영 환경에는 `ODSAY_API_KEY`를 주입해야 하며 `ODSAY_API_BASE_URL`,
+`ODSAY_TIMEOUT_SECONDS`, `ODSAY_CACHE_TTL_SECONDS`, `ODSAY_CACHE_MAX_ENTRIES`로
+공급자 설정과 프로세스 내 경로·시간표 캐시의 보존 시간·최대 항목 수를 조정할 수 있습니다.
 
 Azure Functions의 `function_app.py`는 매분 발송 시각이 지난 예약을 조회해 FCM으로
 전송합니다. 일시적인 실패는 1분 후 최대 3회까지 재시도하고, FCM에서 해제된 설치로

@@ -26,13 +26,18 @@ router = APIRouter()
 
 @lru_cache
 def _cached_odsay_client(
-    api_key: str, base_url: str, timeout_seconds: float, cache_ttl_seconds: float
+    api_key: str,
+    base_url: str,
+    timeout_seconds: float,
+    cache_ttl_seconds: float,
+    cache_max_entries: int,
 ) -> OdsayClient:
     return OdsayClient(
         api_key=api_key,
         base_url=base_url,
         timeout_seconds=timeout_seconds,
         cache_ttl_seconds=cache_ttl_seconds,
+        cache_max_entries=cache_max_entries,
     )
 
 
@@ -44,6 +49,7 @@ def get_odsay_client(
         settings.odsay_api_base_url,
         settings.odsay_timeout_seconds,
         settings.odsay_cache_ttl_seconds,
+        settings.odsay_cache_max_entries,
     )
 
 

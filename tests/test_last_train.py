@@ -105,9 +105,45 @@ async def test_next_candidate_is_checked_on_holiday_schedule():
 
 
 @pytest.mark.anyio
+async def test_odsay_cache_evicts_least_recently_used_routes_at_size_limit():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(
+            200,
+            json={"result": {"path": [_path(WALK, SUBWAY, WALK)]}},
+        )
+
+    client = OdsayClient(
+        api_key="test-key",
+        cache_ttl_seconds=3600,
+        cache_max_entries=2,
+        transport=httpx.MockTransport(handler),
+    )
+    common = {
+        "origin_latitude": 37.52,
+        "origin_longitude": 127.12,
+        "destination_latitude": 37.51,
+    }
+
+    await client.search_paths(**common, destination_longitude=127.10)
+    await client.search_paths(**common, destination_longitude=127.11)
+    await client.search_paths(**common, destination_longitude=127.12)
+    await client.search_paths(**common, destination_longitude=127.10)
+
+    assert len(client._cache) == 2
+    assert len(seen) == 4
+
+
+@pytest.mark.anyio
 async def test_missed_candidates_prefer_latest_leave_time():
     near = _path(WALK, {**SUBWAY, "startID": 9999}, WALK)
-    far = _path({"trafficType": 3, "sectionTime": 30}, {**SUBWAY, "startID": 7777}, WALK)
+    far = _path(
+        {"trafficType": 3, "sectionTime": 30},
+        {**SUBWAY, "startID": 7777},
+        WALK,
+    )
 
     result = await _check(_client([far, near], [], "23:47:00"))
 
@@ -143,20 +179,6 @@ async def test_bus_route_and_provider_error_are_unknown():
     assert (await _check(flaky)).reason == "ODSAY_INVALID_RESPONSE"
     assert (await _check(flaky)).reason == "BUS_ROUTE"
 
-    small = OdsayClient(
-        api_key="test-key",
-        cache_max_entries=1,
-        transport=httpx.MockTransport(lambda request: httpx.Response(200, json={"result": {"path": []}})),
-    )
-    for longitude in (127.0, 127.1):
-        await small.search_paths(
-            origin_latitude=37.5,
-            origin_longitude=longitude,
-            destination_latitude=37.6,
-            destination_longitude=127.2,
-        )
-    assert len(small._cache) == 1
-
 
 @pytest.mark.parametrize(
     ("departure", "risk", "recommended"),
@@ -180,14 +202,26 @@ def test_exit_risk_follows_end_time_percentiles(departure, risk, recommended):
         status="unknown",
         reason=None,
         path=None,
-        station_arrival_at=None if departure is None else datetime(2026, 12, 12, 21, 58, tzinfo=SEOUL),
-        last_departure_at=None if departure is None else datetime(2026, 12, 12, *departure, tzinfo=SEOUL),
+        station_arrival_at=(
+            None
+            if departure is None
+            else datetime(2026, 12, 12, 21, 58, tzinfo=SEOUL)
+        ),
+        last_departure_at=(
+            None
+            if departure is None
+            else datetime(2026, 12, 12, *departure, tzinfo=SEOUL)
+        ),
     )
 
     result = recommend_exit(estimate, check, exit_at)
 
     assert result["risk"] == risk
-    expected = None if recommended is None else datetime(2026, 12, 12, *recommended, tzinfo=SEOUL)
+    expected = (
+        None
+        if recommended is None
+        else datetime(2026, 12, 12, *recommended, tzinfo=SEOUL)
+    )
     assert result["recommended_exit_at"] == expected
 
 
@@ -207,7 +241,14 @@ def test_train_departure_can_limit_exit_time():
     )
     train = datetime(2026, 12, 12, 22, 20, tzinfo=SEOUL)
 
-    result = recommend_exit(estimate, check, datetime(2026, 12, 12, 21, 50, tzinfo=SEOUL), train)
+    result = recommend_exit(
+        estimate,
+        check,
+        datetime(2026, 12, 12, 21, 50, tzinfo=SEOUL),
+        train,
+    )
 
     assert (result["risk"], result["limited_by"]) == ("caution", "train")
-    assert result["recommended_exit_at"] == datetime(2026, 12, 12, 21, 30, tzinfo=SEOUL)
+    assert result["recommended_exit_at"] == datetime(
+        2026, 12, 12, 21, 30, tzinfo=SEOUL
+    )

@@ -30,6 +30,10 @@ def test_openapi_documents_current_api_contract(client: TestClient) -> None:
         "/api/v1/performances/resolve",
         "/api/v1/performances/{performance_id}",
         "/api/v1/performances/{performance_id}/route",
+        "/api/v1/performances/{performance_id}/notifications/exit",
+        "/api/v1/performances/{performance_id}/notifications/exit/{installation_id}",
+        "/api/v1/performances/{performance_id}/notifications/last-train-risk",
+        "/api/v1/performances/{performance_id}/notifications/last-train-risk/{installation_id}",
         "/api/v1/venues/{venue_id}",
         "/api/v1/places/search",
         "/api/v1/routes/public-transit",
@@ -56,6 +60,16 @@ def test_openapi_documents_current_api_contract(client: TestClient) -> None:
         "size",
     }
     assert parameters["search_by"]["description"].startswith("검색 기준")
+
+    for path_item in paths.values():
+        for operation in path_item.values():
+            if not isinstance(operation, dict):
+                continue
+            validation_response = operation.get("responses", {}).get("422")
+            if validation_response is None:
+                continue
+            schema = validation_response["content"]["application/json"]["schema"]
+            assert schema == {"$ref": "#/components/schemas/ErrorResponse"}
 
 
 def test_openapi_describes_import_request_fields(client: TestClient) -> None:

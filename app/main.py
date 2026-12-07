@@ -4,6 +4,7 @@ import logging
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -39,7 +40,9 @@ Matcha 서비스의 공개 API입니다.
 - KOPIS 공연 가져오기 API는 운영자 전용입니다.
 - 공연 회차 확정(POST /performances/resolve)을 통해 서버에서 AI 입력값을 자동으로 계산하고 저장합니다.
 - 공연 상세 조회(GET /performances/{performance_id})에서 저장된 AI 입력값을 기반으로 종료·퇴장 예상 시각을 반환합니다. 별도의 AI 예측 API는 제공하지 않습니다.
-- 카카오맵 API로 출발지와 목적지 좌표 기반 대중교통 경로 후보를 조회합니다. 공식 시간표 기반 막차 검증은 별도 연동이 필요합니다.
+- 확정된 회차의 AI 예상 퇴장 시각을 기준으로 설치별 FCM 퇴장 알림을 예약하거나 취소할 수 있습니다.
+- ODsay 경로·막차 시간표와 AI 종료 예상을 비교해 개인별 막차 위험 알림을 예약하거나 취소할 수 있습니다.
+- 카카오맵 API로 출발지와 목적지 좌표 기반 대중교통 경로 후보를 조회합니다.
 - AI 퇴장 예상 시각 기반 미래 자동차 경로는 카카오모빌리티 API로 조회합니다.
 """.strip()
 
@@ -55,7 +58,7 @@ OPENAPI_TAGS = [
     {"name": "경로", "description": "카카오맵 기반 대중교통 경로 후보와 미래 자동차 경로"},
     {
         "name": "알림",
-        "description": "브라우저 설치별 귀가 알림 설정과 FCM 설치 등록",
+        "description": "브라우저 설치별 귀가 알림 설정, 막차 위험 분석과 FCM 예약",
     },
 ]
 
@@ -93,6 +96,28 @@ def create_app() -> FastAPI:
             content=content.model_dump(mode="json"),
         )
 
+    @application.exception_handler(RequestValidationError)
+    async def handle_request_validation_error(
+        _: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        errors = [
+            {
+                "type": error["type"],
+                "loc": list(error["loc"]),
+                "msg": error["msg"],
+            }
+            for error in exc.errors()
+        ]
+        content = ErrorResponse(
+            code="REQUEST_VALIDATION_ERROR",
+            message="요청 값을 확인해 주세요.",
+            details={"errors": errors},
+        )
+        return JSONResponse(
+            status_code=422,
+            content=content.model_dump(mode="json"),
+        )
+
     @application.get(
         "/",
         tags=["시스템"],
@@ -110,6 +135,33 @@ def create_app() -> FastAPI:
         include_in_schema=False,
     )
     application.include_router(api_router, prefix=settings.api_v1_prefix)
+
+    generated_openapi = application.openapi
+
+    def openapi_with_standard_validation_errors() -> dict:
+        schema = generated_openapi()
+        for path_item in schema.get("paths", {}).values():
+            for method in ("get", "put", "post", "delete", "patch"):
+                operation = path_item.get(method)
+                if operation is None:
+                    continue
+                validation_response = operation.get("responses", {}).get("422")
+                if validation_response is None:
+                    continue
+                response_schema = (
+                    validation_response.get("content", {})
+                    .get("application/json", {})
+                    .get("schema")
+                )
+                if response_schema == {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                }:
+                    validation_response["content"]["application/json"]["schema"] = {
+                        "$ref": "#/components/schemas/ErrorResponse"
+                    }
+        return schema
+
+    application.openapi = openapi_with_standard_validation_errors
     return application
 
 

@@ -70,15 +70,17 @@ def schedule_notification(
         raise ValueError("click_url must use HTTPS")
 
     preference = db.scalar(
-        select(NotificationPreference).where(
-            NotificationPreference.installation_id == installation_id
-        )
+        select(NotificationPreference)
+        .where(NotificationPreference.installation_id == installation_id)
+        .execution_options(populate_existing=True)
     )
     installation = db.scalar(
-        select(PushInstallation).where(
+        select(PushInstallation)
+        .where(
             PushInstallation.installation_id == installation_id,
             PushInstallation.active.is_(True),
         )
+        .execution_options(populate_existing=True)
     )
     if preference is None or installation is None:
         return None
@@ -134,12 +136,22 @@ def schedule_notification(
     return job
 
 
-def cancel_notification(db: Session, *, deduplication_key: str) -> bool:
+def cancel_notification(
+    db: Session,
+    *,
+    deduplication_key: str,
+    include_processing: bool = True,
+) -> bool:
+    cancellable_statuses = (
+        ("pending", "retry", "processing")
+        if include_processing
+        else ("pending", "retry")
+    )
     result = db.execute(
         update(NotificationJob)
         .where(
             NotificationJob.deduplication_key == deduplication_key,
-            NotificationJob.status.in_(("pending", "retry", "processing")),
+            NotificationJob.status.in_(cancellable_statuses),
         )
         .values(
             status="cancelled",
