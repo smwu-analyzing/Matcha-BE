@@ -33,6 +33,7 @@ def test_openapi_documents_current_api_contract(client: TestClient) -> None:
         "/api/v1/venues/{venue_id}",
         "/api/v1/places/search",
         "/api/v1/routes/public-transit",
+        "/api/v1/exit-recommendations",
         "/api/v1/notification-preferences/{installation_id}",
         "/api/v1/push-installations/{installation_id}",
     }
