@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 
 from app.services.last_train import LastTrainCheck
 
+TRAIN_BOARDING_MIN = 10
 RISK_LEVELS = (
     ("p90_end_time", "safe"),
     ("p80_end_time", "caution"),
@@ -10,21 +11,27 @@ RISK_LEVELS = (
 
 
 def recommend_exit(
-    exit_estimate: dict, check: LastTrainCheck, exit_at: datetime
+    exit_estimate: dict,
+    check: LastTrainCheck,
+    exit_at: datetime,
+    train_departure_at: datetime | None = None,
 ) -> dict:
     if check.last_departure_at is None or check.station_arrival_at is None:
         return {
             "risk": "unknown",
+            "limited_by": None,
             "latest_leave_at": None,
             "recommended_exit_at": None,
         }
 
+    exit_minutes = timedelta(minutes=exit_estimate["default_exit_min"])
     walk = check.station_arrival_at - exit_at
-    latest_leave_at = (
-        check.last_departure_at
-        - walk
-        - timedelta(minutes=exit_estimate["default_exit_min"])
-    )
+    deadlines = [("last_train", check.last_departure_at - walk - exit_minutes)]
+    if train_departure_at is not None and check.path is not None:
+        travel = timedelta(minutes=TRAIN_BOARDING_MIN + check.path.total_minutes)
+        deadlines.append(("train", train_departure_at - travel - exit_minutes))
+    limited_by, latest_leave_at = min(deadlines, key=lambda item: item[1])
+
     risk = next(
         (
             level
@@ -36,6 +43,7 @@ def recommend_exit(
     p90_end = datetime.fromisoformat(exit_estimate["p90_end_time"])
     return {
         "risk": risk,
+        "limited_by": limited_by,
         "latest_leave_at": latest_leave_at,
         "recommended_exit_at": min(latest_leave_at, p90_end),
     }
@@ -46,7 +54,7 @@ def route_legs(check: LastTrainCheck) -> list[dict]:
         return []
     legs = check.path.legs
     subway = [index for index, leg in enumerate(legs) if leg.mode == "subway"]
-    if check.last_train is None or not subway:
+    if check.last_train is None or not check.last_train.legs or not subway:
         return [_search_leg(leg) for leg in legs]
 
     trains = [

@@ -61,8 +61,7 @@ async def check_last_train(
         checks.append(check)
     unknown = next((check for check in checks if check.status == "unknown"), None)
     return unknown or max(
-        checks,
-        key=lambda check: check.last_departure_at - check.station_arrival_at,
+        checks, key=lambda check: check.last_departure_at - check.station_arrival_at
     )
 
 
