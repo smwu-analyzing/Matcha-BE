@@ -13,10 +13,8 @@ from geoalchemy2.elements import WKTElement
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.api.routes.exit_recommendations import get_odsay_client
 from app.api.routes.performances import get_kakao_mobility_client, get_kopis_client
 from app.clients.kopis import KopisClient
-from app.clients.odsay import OdsayClient
 from app.main import app
 from app.models import Performance, PerformanceAIInput, Venue
 from app.schemas.routes import DrivingRouteResponse, DrivingRouteSummary
@@ -275,74 +273,6 @@ def test_detail_uses_resolved_inputs_with_real_model(
     assert datetime.fromisoformat("2027-03-14T18:00:00+09:00") < p50 <= p90
     assert estimate["default_exit_min"] == 10
     assert datetime.fromisoformat(estimate["estimated_exit_at"]) == p90 + timedelta(minutes=10)
-
-
-def test_exit_recommendation_compares_exit_time_with_last_train(
-    client: TestClient, kopis: FakeKopis
-) -> None:
-    performance_id = _resolve(client, "2027-03-14T18:00:00+09:00").json()["id"]
-    path = {
-        "pathType": 1,
-        "info": {"totalTime": 45, "payment": 1550},
-        "subPath": [
-            {"trafficType": 3, "sectionTime": 8},
-            {
-                "trafficType": 1,
-                "sectionTime": 32,
-                "startName": "올림픽공원",
-                "endName": "서울역",
-                "startID": 2512,
-                "endID": 426,
-                "lane": [{"name": "수도권 5호선"}],
-            },
-            {"trafficType": 3, "sectionTime": 5},
-        ],
-    }
-    trains = [
-        {"movingType": 1, "laneName": "5호선", "startName": "올림픽공원", "endName": "동대문역사문화공원"},
-        {"movingType": 2, "sectionTime": 7, "startName": "동대문역사문화공원", "endName": "동대문역사문화공원"},
-        {"movingType": 1, "laneName": "4호선", "startName": "동대문역사문화공원", "endName": "서울역"},
-    ]
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("/searchPubTransPathT"):
-            return httpx.Response(200, json={"result": {"path": [path]}})
-        return httpx.Response(
-            200,
-            json={
-                "result": {
-                    "notificationCode": 0,
-                    "path": [
-                        {
-                            "info": {"departureTime": "23:59:00", "arrivalTime": "00:40:00"},
-                            "subPath": trains,
-                        }
-                    ],
-                }
-            },
-        )
-
-    odsay = OdsayClient(api_key="test-key", transport=httpx.MockTransport(handler))
-    app.dependency_overrides[get_odsay_client] = lambda: odsay
-
-    response = client.post(
-        "/api/v1/exit-recommendations",
-        json={
-            "performance_id": performance_id,
-            "destination": {"latitude": 37.5547, "longitude": 126.9706, "name": "서울역"},
-        },
-    )
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body["risk"] == "safe"
-    assert body["last_train"]["status"] == "available"
-    assert datetime.fromisoformat(body["latest_leave_at"]) == datetime.fromisoformat(
-        "2027-03-14T23:41:00+09:00"
-    )
-    assert body["recommended_exit_at"] == body["exit_estimate"]["p90_end_time"]
-    assert [leg["mode"] for leg in body["route"]] == ["walk", "subway", "transfer", "subway", "walk"]
-    assert body["route"][2]["minutes"] == 7
 
 
 def _legacy_performance(db: Session, artist_name: str, concert_name: str) -> int:

@@ -34,8 +34,6 @@ class OdsayPath:
 
 @dataclass(frozen=True)
 class OdsayTrainLeg:
-    mode: str
-    minutes: int | None
     line_name: str | None
     start_name: str | None
     end_name: str | None
@@ -214,8 +212,6 @@ class OdsayClient:
             arrival_time=str(info["arrivalTime"]),
             legs=tuple(
                 OdsayTrainLeg(
-                    mode="subway" if str(sub.get("movingType")) == "1" else "transfer",
-                    minutes=sub.get("sectionTime"),
                     line_name=sub.get("laneName"),
                     start_name=sub.get("startName"),
                     end_name=sub.get("endName"),
@@ -223,7 +219,7 @@ class OdsayClient:
                     arrival_time=sub.get("arrivalTime"),
                 )
                 for sub in item.get("subPath") or []
-                if str(sub.get("movingType")) in {"1", "2"}
+                if str(sub.get("movingType")) == "1"
             ),
         )
 
