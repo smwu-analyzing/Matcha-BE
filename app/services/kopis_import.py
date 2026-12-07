@@ -17,6 +17,7 @@ from app.services.catalog import get_performance
 from app.services.kopis_schedule import parse_kopis_runtime_minutes
 
 SEOUL = ZoneInfo("Asia/Seoul")
+VENUE_EXIT_MINUTES = {"FC001247": 10}
 
 _STATUS_MAP = {
     "공연예정": "scheduled",
@@ -190,6 +191,7 @@ def _upsert_venue(db: Session, *, detail: KopisVenueDetail) -> Venue:
             address=detail.address,
             location=location,
             kopis_venue_id=detail.kopis_venue_id,
+            default_exit_min=VENUE_EXIT_MINUTES.get(detail.kopis_venue_id),
         )
         db.add(venue)
         return venue
@@ -197,6 +199,8 @@ def _upsert_venue(db: Session, *, detail: KopisVenueDetail) -> Venue:
     venue.name = detail.name
     venue.address = detail.address
     venue.location = location
+    if venue.default_exit_min is None:
+        venue.default_exit_min = VENUE_EXIT_MINUTES.get(detail.kopis_venue_id)
     return venue
 
 
