@@ -40,6 +40,8 @@ uv run alembic upgrade head
 - `GET /api/v1/push-installations/{installation_id}`: FCM 설치 등록 상태 조회
 - `PUT /api/v1/push-installations/{installation_id}`: FCM Installation ID 등록·갱신
 - `DELETE /api/v1/push-installations/{installation_id}`: FCM 설치 등록 해제
+- `POST /api/v1/performances/{performance_id}/notifications/exit`: AI 예상 퇴장 시각 알림 예약·갱신
+- `DELETE /api/v1/performances/{performance_id}/notifications/exit/{installation_id}`: AI 예상 퇴장 시각 알림 취소
 
 홈 공연 목록은 기본 15분 동안 프로세스 메모리에 캐시하며
 `KOPIS_UPCOMING_CACHE_TTL_SECONDS`로 조정할 수 있습니다.
@@ -61,9 +63,20 @@ UUID를 `installation_id`로 사용합니다. 퇴장 알림과 막차 위험 알
 `schedule_notification`에 전달합니다.
 
 FCM 등록 API는 Firebase Installation ID(FID)를 저장하지만 응답에는 반환하지
-않습니다. 알림 예약은 공개 API로 받지 않고 귀가 분석 서비스가
-`schedule_notification`을 호출해 생성합니다. 동일한 중복 방지 키의 미발송 예약은
-새 기준 시각으로 갱신됩니다.
+않습니다. 예약 생성은 공통 `schedule_notification` 서비스를 사용하며, 동일한 중복 방지
+키의 미발송 예약은 새 기준 시각으로 갱신됩니다.
+
+회차 확정과 AI 연동이 끝난 공연은 `POST
+/performances/{performance_id}/notifications/exit`로 퇴장 알림을 예약할 수 있습니다.
+요청에는 브라우저 `installation_id`와 선택적인 HTTPS `click_url`을 전달합니다. 서버는
+AI P90 종료 예상 시각에 공연장 기본 퇴장 소요 시간을 더한 `estimated_exit_at`을 기준으로
+설치별 5분·10분·20분 전 설정을 적용합니다. 같은 공연 회차와 설치 UUID로 다시 요청하면
+미발송 예약을 중복 생성하지 않고 최신 AI 결과와 설정으로 갱신합니다. 알림 설정이나 활성
+FCM 설치가 없거나 퇴장 알림이 꺼져 있으면 `409`를 반환합니다.
+
+현재 이 API는 AI 예상 퇴장 시각을 사용합니다. 공식 시간표와 개인별 막차 조건으로 계산하는
+권장 퇴장 시각 및 `last_train_risk` 예약은 해당 분석 기능이 완성된 뒤 같은 예약 서비스에
+연결합니다.
 
 Azure Functions의 `function_app.py`는 매분 발송 시각이 지난 예약을 조회해 FCM으로
 전송합니다. 일시적인 실패는 1분 후 최대 3회까지 재시도하고, FCM에서 해제된 설치로

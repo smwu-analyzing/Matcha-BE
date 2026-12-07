@@ -4,6 +4,7 @@ from collections import Counter
 from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
+from uuid import UUID, uuid4
 from xml.sax.saxutils import escape
 
 import httpx
@@ -13,10 +14,11 @@ from geoalchemy2.elements import WKTElement
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.api.routes.performance_notifications import get_notification_now
 from app.api.routes.performances import get_kakao_mobility_client, get_kopis_client
 from app.clients.kopis import KopisClient
 from app.main import app
-from app.models import Performance, PerformanceAIInput, Venue
+from app.models import NotificationJob, Performance, PerformanceAIInput, Venue
 from app.schemas.routes import DrivingRouteResponse, DrivingRouteSummary
 from app.services import end_time_prediction
 from app.services.performance_resolve import build_resolution, persist_resolution
@@ -273,6 +275,181 @@ def test_detail_uses_resolved_inputs_with_real_model(
     assert datetime.fromisoformat("2027-03-14T18:00:00+09:00") < p50 <= p90
     assert estimate["default_exit_min"] is None
     assert estimate["estimated_exit_at"] is None
+
+
+def _register_notifications(
+    client: TestClient,
+    installation_id: UUID,
+    *,
+    advance_minutes: int = 10,
+    exit_enabled: bool = True,
+) -> None:
+    client.put(
+        f"/api/v1/notification-preferences/{installation_id}",
+        json={
+            "exit_notification_enabled": exit_enabled,
+            "advance_minutes": advance_minutes,
+        },
+    )
+    client.put(
+        f"/api/v1/push-installations/{installation_id}",
+        json={"fid": f"firebase-installation-id-{installation_id}"},
+    )
+
+
+@pytest.fixture
+def notification_now() -> Generator[None, None, None]:
+    app.dependency_overrides[get_notification_now] = lambda: datetime(
+        2026, 12, 7, tzinfo=UTC
+    )
+    yield
+    app.dependency_overrides.pop(get_notification_now, None)
+
+
+def test_ai_exit_notification_is_scheduled_and_updated(
+    client: TestClient,
+    kopis: FakeKopis,
+    db_session: Session,
+    notification_now: None,
+) -> None:
+    performance_id = _resolve(client, "2027-03-13T18:00:00+09:00").json()["id"]
+    db_session.execute(update(Venue).values(default_exit_min=25))
+    db_session.commit()
+    installation_id = uuid4()
+    _register_notifications(client, installation_id)
+    path = f"/api/v1/performances/{performance_id}/notifications/exit"
+
+    first = client.post(
+        path,
+        json={
+            "installation_id": str(installation_id),
+            "click_url": "https://smwu-matcha.vercel.app/return",
+        },
+    )
+    client.put(
+        f"/api/v1/notification-preferences/{installation_id}",
+        json={"advance_minutes": 20},
+    )
+    updated = client.post(path, json={"installation_id": str(installation_id)})
+
+    assert first.status_code == 200
+    assert updated.status_code == 200
+    first_body = first.json()
+    updated_body = updated.json()
+    reference_at = datetime.fromisoformat(updated_body["reference_at"])
+    assert datetime.fromisoformat(first_body["scheduled_at"]) == reference_at - timedelta(
+        minutes=10
+    )
+    assert datetime.fromisoformat(updated_body["scheduled_at"]) == reference_at - timedelta(
+        minutes=20
+    )
+    assert updated_body["notification_id"] == first_body["notification_id"]
+    assert updated_body["notification_type"] == "exit"
+    assert db_session.scalar(select(func.count(NotificationJob.id))) == 1
+
+
+def test_ai_exit_notification_can_be_cancelled(
+    client: TestClient,
+    kopis: FakeKopis,
+    db_session: Session,
+    notification_now: None,
+) -> None:
+    performance_id = _resolve(client, "2027-03-13T18:00:00+09:00").json()["id"]
+    db_session.execute(update(Venue).values(default_exit_min=25))
+    db_session.commit()
+    installation_id = uuid4()
+    _register_notifications(client, installation_id)
+    client.post(
+        f"/api/v1/performances/{performance_id}/notifications/exit",
+        json={"installation_id": str(installation_id)},
+    )
+
+    response = client.delete(
+        f"/api/v1/performances/{performance_id}/notifications/exit/{installation_id}"
+    )
+
+    assert response.status_code == 204
+    job = db_session.scalar(select(NotificationJob))
+    db_session.refresh(job)
+    assert job.status == "cancelled"
+
+
+def test_ai_exit_notification_requires_preference_and_active_push(
+    client: TestClient,
+    kopis: FakeKopis,
+    db_session: Session,
+    notification_now: None,
+) -> None:
+    performance_id = _resolve(client, "2027-03-13T18:00:00+09:00").json()["id"]
+    db_session.execute(update(Venue).values(default_exit_min=25))
+    db_session.commit()
+    installation_id = uuid4()
+    path = f"/api/v1/performances/{performance_id}/notifications/exit"
+
+    missing_preference = client.post(
+        path, json={"installation_id": str(installation_id)}
+    )
+    client.put(
+        f"/api/v1/notification-preferences/{installation_id}", json={}
+    )
+    missing_push = client.post(path, json={"installation_id": str(installation_id)})
+
+    assert missing_preference.status_code == 409
+    assert missing_preference.json()["code"] == "NOTIFICATION_PREFERENCE_NOT_FOUND"
+    assert missing_push.status_code == 409
+    assert missing_push.json()["code"] == "PUSH_INSTALLATION_NOT_ACTIVE"
+
+
+def test_ai_exit_notification_rejects_disabled_setting_and_missing_exit_time(
+    client: TestClient,
+    kopis: FakeKopis,
+    db_session: Session,
+    notification_now: None,
+) -> None:
+    performance_id = _resolve(client, "2027-03-13T18:00:00+09:00").json()["id"]
+    installation_id = uuid4()
+    _register_notifications(client, installation_id, exit_enabled=False)
+    path = f"/api/v1/performances/{performance_id}/notifications/exit"
+
+    no_exit_time = client.post(path, json={"installation_id": str(installation_id)})
+    db_session.execute(update(Venue).values(default_exit_min=25))
+    db_session.commit()
+    disabled = client.post(path, json={"installation_id": str(installation_id)})
+
+    assert no_exit_time.status_code == 422
+    assert no_exit_time.json()["code"] == "EXIT_TIME_NOT_AVAILABLE"
+    assert disabled.status_code == 409
+    assert disabled.json()["code"] == "EXIT_NOTIFICATION_DISABLED"
+
+
+def test_ai_exit_notification_rejects_invalid_click_url_and_past_schedule(
+    client: TestClient,
+    kopis: FakeKopis,
+    db_session: Session,
+    notification_now: None,
+) -> None:
+    performance_id = _resolve(client, "2027-03-13T18:00:00+09:00").json()["id"]
+    db_session.execute(update(Venue).values(default_exit_min=25))
+    db_session.commit()
+    installation_id = uuid4()
+    _register_notifications(client, installation_id)
+    path = f"/api/v1/performances/{performance_id}/notifications/exit"
+
+    invalid_url = client.post(
+        path,
+        json={
+            "installation_id": str(installation_id),
+            "click_url": "http://example.com/return",
+        },
+    )
+    app.dependency_overrides[get_notification_now] = lambda: datetime(
+        2028, 1, 1, tzinfo=UTC
+    )
+    past_schedule = client.post(path, json={"installation_id": str(installation_id)})
+
+    assert invalid_url.status_code == 422
+    assert past_schedule.status_code == 422
+    assert past_schedule.json()["code"] == "EXIT_NOTIFICATION_TIME_ALREADY_PASSED"
 
 
 def _legacy_performance(db: Session, artist_name: str, concert_name: str) -> int:
