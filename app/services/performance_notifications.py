@@ -35,7 +35,7 @@ def schedule_performance_exit_notification(
     preference = db.scalar(
         select(NotificationPreference).where(
             NotificationPreference.installation_id == installation_id
-        )
+        ).with_for_update()
     )
     if preference is None:
         raise ExitNotificationUnavailable(
@@ -54,7 +54,7 @@ def schedule_performance_exit_notification(
         select(PushInstallation).where(
             PushInstallation.installation_id == installation_id,
             PushInstallation.active.is_(True),
-        )
+        ).with_for_update()
     )
     if installation is None:
         raise ExitNotificationUnavailable(
@@ -103,10 +103,45 @@ def cancel_performance_exit_notification(
     performance_id: int,
     installation_id: UUID,
 ) -> bool:
-    return cancel_notification(
-        db,
-        deduplication_key=exit_notification_key(
-            performance_id=performance_id,
-            installation_id=installation_id,
-        ),
+    deduplication_key = exit_notification_key(
+        performance_id=performance_id,
+        installation_id=installation_id,
     )
+    job = db.scalar(
+        select(NotificationJob)
+        .where(NotificationJob.deduplication_key == deduplication_key)
+        .execution_options(populate_existing=True)
+    )
+    if job is not None and job.status == "processing":
+        raise ExitNotificationUnavailable(
+            "EXIT_NOTIFICATION_ALREADY_PROCESSING",
+            "이미 발송 처리 중인 퇴장 알림은 취소할 수 없습니다.",
+            details={
+                "performance_id": performance_id,
+                "installation_id": str(installation_id),
+            },
+        )
+    cancelled = cancel_notification(
+        db,
+        deduplication_key=deduplication_key,
+        include_processing=False,
+    )
+    if cancelled:
+        return True
+
+    db.expire_all()
+    current = db.scalar(
+        select(NotificationJob).where(
+            NotificationJob.deduplication_key == deduplication_key
+        )
+    )
+    if current is not None and current.status == "processing":
+        raise ExitNotificationUnavailable(
+            "EXIT_NOTIFICATION_ALREADY_PROCESSING",
+            "이미 발송 처리 중인 퇴장 알림은 취소할 수 없습니다.",
+            details={
+                "performance_id": performance_id,
+                "installation_id": str(installation_id),
+            },
+        )
+    return False

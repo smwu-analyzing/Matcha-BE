@@ -43,6 +43,10 @@ uv run alembic upgrade head
 - `POST /api/v1/performances/{performance_id}/notifications/exit`: AI 예상 퇴장 시각 알림 예약·갱신
 - `DELETE /api/v1/performances/{performance_id}/notifications/exit/{installation_id}`: AI 예상 퇴장 시각 알림 취소
 
+요청 본문·경로·쿼리 검증 실패는 `422 REQUEST_VALIDATION_ERROR`로 반환합니다.
+응답은 다른 API 오류와 동일하게 `code`, `message`, `details` 구조를 사용하며,
+민감한 요청 원문은 오류 상세에 포함하지 않습니다.
+
 홈 공연 목록은 기본 15분 동안 프로세스 메모리에 캐시하며
 `KOPIS_UPCOMING_CACHE_TTL_SECONDS`로 조정할 수 있습니다.
 

@@ -4,6 +4,7 @@ import logging
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -94,6 +95,28 @@ def create_app() -> FastAPI:
             content=content.model_dump(mode="json"),
         )
 
+    @application.exception_handler(RequestValidationError)
+    async def handle_request_validation_error(
+        _: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        errors = [
+            {
+                "type": error["type"],
+                "loc": list(error["loc"]),
+                "msg": error["msg"],
+            }
+            for error in exc.errors()
+        ]
+        content = ErrorResponse(
+            code="REQUEST_VALIDATION_ERROR",
+            message="요청 값을 확인해 주세요.",
+            details={"errors": errors},
+        )
+        return JSONResponse(
+            status_code=422,
+            content=content.model_dump(mode="json"),
+        )
+
     @application.get(
         "/",
         tags=["시스템"],
@@ -111,6 +134,33 @@ def create_app() -> FastAPI:
         include_in_schema=False,
     )
     application.include_router(api_router, prefix=settings.api_v1_prefix)
+
+    generated_openapi = application.openapi
+
+    def openapi_with_standard_validation_errors() -> dict:
+        schema = generated_openapi()
+        for path_item in schema.get("paths", {}).values():
+            for method in ("get", "put", "post", "delete", "patch"):
+                operation = path_item.get(method)
+                if operation is None:
+                    continue
+                validation_response = operation.get("responses", {}).get("422")
+                if validation_response is None:
+                    continue
+                response_schema = (
+                    validation_response.get("content", {})
+                    .get("application/json", {})
+                    .get("schema")
+                )
+                if response_schema == {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                }:
+                    validation_response["content"]["application/json"]["schema"] = {
+                        "$ref": "#/components/schemas/ErrorResponse"
+                    }
+        return schema
+
+    application.openapi = openapi_with_standard_validation_errors
     return application
 
 

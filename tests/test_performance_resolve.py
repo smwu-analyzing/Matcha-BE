@@ -14,7 +14,8 @@ from geoalchemy2.elements import WKTElement
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.api.routes.performance_notifications import get_notification_now
+from app.api.routes import performance_notifications as performance_notification_routes
+from app.api.routes.performance_notifications import get_notification_clock
 from app.api.routes.performances import get_kakao_mobility_client, get_kopis_client
 from app.clients.kopis import KopisClient
 from app.main import app
@@ -299,11 +300,11 @@ def _register_notifications(
 
 @pytest.fixture
 def notification_now() -> Generator[None, None, None]:
-    app.dependency_overrides[get_notification_now] = lambda: datetime(
+    app.dependency_overrides[get_notification_clock] = lambda: lambda: datetime(
         2026, 12, 7, tzinfo=UTC
     )
     yield
-    app.dependency_overrides.pop(get_notification_now, None)
+    app.dependency_overrides.pop(get_notification_clock, None)
 
 
 def test_ai_exit_notification_is_scheduled_and_updated(
@@ -372,6 +373,38 @@ def test_ai_exit_notification_can_be_cancelled(
     job = db_session.scalar(select(NotificationJob))
     db_session.refresh(job)
     assert job.status == "cancelled"
+
+
+def test_processing_exit_notification_cannot_be_cancelled_or_rearmed(
+    client: TestClient,
+    kopis: FakeKopis,
+    db_session: Session,
+    notification_now: None,
+) -> None:
+    performance_id = _resolve(client, "2027-03-13T18:00:00+09:00").json()["id"]
+    db_session.execute(update(Venue).values(default_exit_min=25))
+    db_session.commit()
+    installation_id = uuid4()
+    _register_notifications(client, installation_id)
+    path = f"/api/v1/performances/{performance_id}/notifications/exit"
+    scheduled = client.post(path, json={"installation_id": str(installation_id)})
+    job = db_session.scalar(select(NotificationJob))
+    assert job is not None
+    job.status = "processing"
+    job.claim_token = uuid4()
+    job.claimed_at = datetime(2026, 12, 7, tzinfo=UTC)
+    db_session.commit()
+
+    cancelled = client.delete(f"{path}/{installation_id}")
+    rearmed = client.post(path, json={"installation_id": str(installation_id)})
+
+    assert scheduled.status_code == 200
+    assert cancelled.status_code == 409
+    assert cancelled.json()["code"] == "EXIT_NOTIFICATION_ALREADY_PROCESSING"
+    assert rearmed.status_code == 200
+    assert rearmed.json()["notification_id"] == scheduled.json()["notification_id"]
+    assert rearmed.json()["status"] == "processing"
+    assert db_session.scalar(select(func.count(NotificationJob.id))) == 1
 
 
 def test_ai_exit_notification_requires_preference_and_active_push(
@@ -444,14 +477,60 @@ def test_ai_exit_notification_rejects_invalid_click_url_and_past_schedule(
             "click_url": "http://example.com/return",
         },
     )
-    app.dependency_overrides[get_notification_now] = lambda: datetime(
+    app.dependency_overrides[get_notification_clock] = lambda: lambda: datetime(
         2028, 1, 1, tzinfo=UTC
     )
     past_schedule = client.post(path, json={"installation_id": str(installation_id)})
 
     assert invalid_url.status_code == 422
+    assert invalid_url.json()["code"] == "REQUEST_VALIDATION_ERROR"
+    assert invalid_url.json()["details"]["errors"][0]["loc"] == [
+        "body",
+        "click_url",
+    ]
+    assert "input" not in invalid_url.json()["details"]["errors"][0]
     assert past_schedule.status_code == 422
     assert past_schedule.json()["code"] == "EXIT_NOTIFICATION_TIME_ALREADY_PASSED"
+
+
+def test_ai_exit_notification_reads_clock_after_prediction(
+    client: TestClient,
+    kopis: FakeKopis,
+    db_session: Session,
+    notification_now: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    performance_id = _resolve(client, "2027-03-13T18:00:00+09:00").json()["id"]
+    db_session.execute(update(Venue).values(default_exit_min=25))
+    db_session.commit()
+    installation_id = uuid4()
+    _register_notifications(client, installation_id)
+    prediction_finished = False
+    real_predict = performance_notification_routes.predict_resolved_end_time
+
+    def predict(*args, **kwargs):
+        nonlocal prediction_finished
+        result = real_predict(*args, **kwargs)
+        prediction_finished = True
+        return result
+
+    def clock() -> datetime:
+        assert prediction_finished is True
+        return datetime(2026, 12, 7, tzinfo=UTC)
+
+    monkeypatch.setattr(
+        performance_notification_routes,
+        "predict_resolved_end_time",
+        predict,
+    )
+    app.dependency_overrides[get_notification_clock] = lambda: clock
+
+    response = client.post(
+        f"/api/v1/performances/{performance_id}/notifications/exit",
+        json={"installation_id": str(installation_id)},
+    )
+
+    assert response.status_code == 200
 
 
 def _legacy_performance(db: Session, artist_name: str, concert_name: str) -> int:

@@ -2,11 +2,11 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.models import NotificationJob, PushInstallation
+from app.models import NotificationJob, NotificationPreference, PushInstallation
 from app.services.notification_jobs import (
     NotificationDeliveryError,
     NotificationTargetUnavailable,
@@ -196,6 +196,75 @@ def test_schedule_notification_skips_disabled_last_train_risk(
         deduplication_key="recommendation-disabled:last-train-risk",
         title="막차 위험 알림",
         body="계속 관람하면 막차를 놓칠 수 있어요.",
+    )
+
+    assert job is None
+
+
+def test_schedule_notification_refreshes_stale_preference(
+    client: TestClient,
+    db_session: Session,
+    test_engine: Engine,
+) -> None:
+    installation_id = uuid4()
+    _register(client, installation_id)
+    preference = db_session.scalar(
+        select(NotificationPreference).where(
+            NotificationPreference.installation_id == installation_id
+        )
+    )
+    assert preference is not None and preference.exit_notification_enabled is True
+    with Session(test_engine) as other_session:
+        other_session.execute(
+            update(NotificationPreference)
+            .where(NotificationPreference.installation_id == installation_id)
+            .values(exit_notification_enabled=False)
+        )
+        other_session.commit()
+
+    job = schedule_notification(
+        db_session,
+        installation_id=installation_id,
+        notification_type="exit",
+        reference_at=datetime(2026, 12, 8, 13, 0, tzinfo=UTC),
+        deduplication_key="recommendation-stale-preference:exit",
+        title="퇴장 알림",
+        body="공연장을 나갈 시간입니다.",
+    )
+
+    assert job is None
+    assert preference.exit_notification_enabled is False
+
+
+def test_schedule_notification_rechecks_deactivated_installation(
+    client: TestClient,
+    db_session: Session,
+    test_engine: Engine,
+) -> None:
+    installation_id = uuid4()
+    _register(client, installation_id)
+    installation = db_session.scalar(
+        select(PushInstallation).where(
+            PushInstallation.installation_id == installation_id
+        )
+    )
+    assert installation is not None and installation.active is True
+    with Session(test_engine) as other_session:
+        other_session.execute(
+            update(PushInstallation)
+            .where(PushInstallation.installation_id == installation_id)
+            .values(active=False)
+        )
+        other_session.commit()
+
+    job = schedule_notification(
+        db_session,
+        installation_id=installation_id,
+        notification_type="exit",
+        reference_at=datetime(2026, 12, 8, 13, 0, tzinfo=UTC),
+        deduplication_key="recommendation-stale-installation:exit",
+        title="퇴장 알림",
+        body="공연장을 나갈 시간입니다.",
     )
 
     assert job is None

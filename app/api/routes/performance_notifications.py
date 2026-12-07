@@ -1,5 +1,5 @@
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Callable
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Path, Request, Response, status
@@ -21,10 +21,11 @@ from app.services.performance_notifications import (
 )
 
 router = APIRouter()
+NotificationClock = Callable[[], datetime]
 
 
-def get_notification_now() -> datetime:
-    return datetime.now(UTC)
+def get_notification_clock() -> NotificationClock:
+    return lambda: datetime.now(UTC)
 
 
 def _get_model(request: Request):
@@ -50,6 +51,26 @@ def _get_performance_or_raise(db: Session, performance_id: int):
     return performance
 
 
+def _raise_scheduling_error(error: ExitNotificationUnavailable) -> None:
+    conflict_codes = {
+        "NOTIFICATION_PREFERENCE_NOT_FOUND",
+        "EXIT_NOTIFICATION_DISABLED",
+        "PUSH_INSTALLATION_NOT_ACTIVE",
+        "EXIT_NOTIFICATION_STATE_CHANGED",
+        "EXIT_NOTIFICATION_ALREADY_PROCESSING",
+    }
+    raise APIError(
+        status_code=(
+            status.HTTP_409_CONFLICT
+            if error.code in conflict_codes
+            else status.HTTP_422_UNPROCESSABLE_CONTENT
+        ),
+        code=error.code,
+        message=error.message,
+        details=error.details,
+    ) from error
+
+
 @router.post(
     "/{performance_id}/notifications/exit",
     response_model=PerformanceExitNotificationResponse,
@@ -71,7 +92,7 @@ def save_performance_exit_notification(
     payload: PerformanceExitNotificationRequest,
     request: Request,
     db: Session = Depends(get_db),
-    now: datetime = Depends(get_notification_now),
+    clock: NotificationClock = Depends(get_notification_clock),
 ) -> PerformanceExitNotificationResponse:
     performance = _get_performance_or_raise(db, performance_id)
     try:
@@ -112,25 +133,10 @@ def save_performance_exit_notification(
             title="곧 공연장을 나갈 시간이에요",
             body=f"{performance.concert_name}의 AI 예상 퇴장 시각이 다가오고 있어요.",
             click_url=str(payload.click_url) if payload.click_url is not None else None,
-            now=now,
+            now=clock(),
         )
     except ExitNotificationUnavailable as exc:
-        conflict_codes = {
-            "NOTIFICATION_PREFERENCE_NOT_FOUND",
-            "EXIT_NOTIFICATION_DISABLED",
-            "PUSH_INSTALLATION_NOT_ACTIVE",
-            "EXIT_NOTIFICATION_STATE_CHANGED",
-        }
-        raise APIError(
-            status_code=(
-                status.HTTP_409_CONFLICT
-                if exc.code in conflict_codes
-                else status.HTTP_422_UNPROCESSABLE_CONTENT
-            ),
-            code=exc.code,
-            message=exc.message,
-            details=exc.details,
-        ) from exc
+        _raise_scheduling_error(exc)
 
     return PerformanceExitNotificationResponse(
         notification_id=job.id,
@@ -145,7 +151,10 @@ def save_performance_exit_notification(
 @router.delete(
     "/{performance_id}/notifications/exit/{installation_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    responses={status.HTTP_404_NOT_FOUND: {"model": ErrorResponse}},
+    responses={
+        status.HTTP_404_NOT_FOUND: {"model": ErrorResponse},
+        status.HTTP_409_CONFLICT: {"model": ErrorResponse},
+    },
     summary="AI 예상 퇴장 시각 알림 취소",
 )
 def delete_performance_exit_notification(
@@ -154,11 +163,15 @@ def delete_performance_exit_notification(
     db: Session = Depends(get_db),
 ) -> Response:
     _get_performance_or_raise(db, performance_id)
-    if not cancel_performance_exit_notification(
-        db,
-        performance_id=performance_id,
-        installation_id=installation_id,
-    ):
+    try:
+        cancelled = cancel_performance_exit_notification(
+            db,
+            performance_id=performance_id,
+            installation_id=installation_id,
+        )
+    except ExitNotificationUnavailable as exc:
+        _raise_scheduling_error(exc)
+    if not cancelled:
         raise APIError(
             status_code=status.HTTP_404_NOT_FOUND,
             code="EXIT_NOTIFICATION_NOT_FOUND",
