@@ -24,6 +24,26 @@ _ARTIST_CONCERT_TITLE = re.compile(
     r"^\s*(?P<artist>[A-Z0-9][A-Z0-9&'+.\-\s]{0,79}?)"
     r"\s+CONCERT(?=\s*[:：-]|$)"
 )
+_GENERIC_EVENT_TITLE_WORDS = {
+    "AWARD",
+    "AWARDS",
+    "CEREMONY",
+    "CHRISTMAS",
+    "COUNTDOWN",
+    "END",
+    "FESTIVAL",
+    "GALA",
+    "GLOBAL",
+    "K",
+    "KPOP",
+    "MUSIC",
+    "NEW",
+    "POP",
+    "SEOUL",
+    "SHOW",
+    "SPECIAL",
+    "YEAR",
+}
 
 
 def parse_kopis_runtime_minutes(runtime: str | None) -> int | None:
@@ -53,7 +73,13 @@ def parse_kopis_artist_names(
     title_match = _ARTIST_CONCERT_TITLE.match(concert_name)
     if title_match is None:
         return []
-    return [title_match.group("artist").strip()]
+    artist_candidate = title_match.group("artist").strip()
+    candidate_words = re.findall(r"[A-Z]+", artist_candidate)
+    if not candidate_words or all(
+        word in _GENERIC_EVENT_TITLE_WORDS for word in candidate_words
+    ):
+        return []
+    return [artist_candidate]
 
 
 def parse_kopis_schedule(
