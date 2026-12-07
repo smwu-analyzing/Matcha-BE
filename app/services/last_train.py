@@ -4,11 +4,15 @@ from itertools import takewhile
 from typing import Literal
 from zoneinfo import ZoneInfo
 
-from app.clients.odsay import OdsayClient, OdsayPath
+import holidays
+
+from app.clients.odsay import OdsayClient, OdsayLastTrain, OdsayPath
 from app.core.exceptions import APIError
 
 SEOUL = ZoneInfo("Asia/Seoul")
 SERVICE_DAY_START_HOUR = 4
+MAX_CANDIDATES = 3
+KOREAN_HOLIDAYS = holidays.country_holidays("KR")
 
 LastTrainStatus = Literal["available", "missed", "unknown"]
 
@@ -18,6 +22,7 @@ class LastTrainCheck:
     status: LastTrainStatus
     reason: str | None
     path: OdsayPath | None
+    last_train: OdsayLastTrain | None = None
     boarding_station: str | None = None
     station_arrival_at: datetime | None = None
     last_departure_at: datetime | None = None
@@ -44,10 +49,23 @@ async def check_last_train(
     if not paths:
         return LastTrainCheck(status="unknown", reason="TRANSIT_ROUTE_NOT_FOUND", path=None)
 
-    path = next((item for item in paths if _is_subway_only(item)), None)
-    if path is None:
+    candidates = [item for item in paths if _is_subway_only(item)][:MAX_CANDIDATES]
+    if not candidates:
         return LastTrainCheck(status="unknown", reason="BUS_ROUTE", path=paths[0])
 
+    result: LastTrainCheck | None = None
+    for path in candidates:
+        check = await _check_path(client, path, exit_at)
+        if check.status == "available":
+            return check
+        if result is None or (result.status == "unknown" and check.status == "missed"):
+            result = check
+    return result
+
+
+async def _check_path(
+    client: OdsayClient, path: OdsayPath, exit_at: datetime
+) -> LastTrainCheck:
     subway_legs = [leg for leg in path.legs if leg.mode == "subway"]
     walk_minutes = sum(
         leg.minutes for leg in takewhile(lambda leg: leg.mode != "subway", path.legs)
@@ -71,6 +89,7 @@ async def check_last_train(
         status="available" if station_arrival_at <= last_departure_at else "missed",
         reason=None,
         path=path,
+        last_train=last_train,
         boarding_station=subway_legs[0].start_name,
         station_arrival_at=station_arrival_at,
         last_departure_at=last_departure_at,
@@ -83,10 +102,10 @@ def _is_subway_only(path: OdsayPath) -> bool:
 
 
 def _day_type(service_date: date) -> int:
+    if service_date.weekday() == 6 or service_date in KOREAN_HOLIDAYS:
+        return 3
     if service_date.weekday() == 5:
         return 2
-    if service_date.weekday() == 6:
-        return 3
     return 1
 
 

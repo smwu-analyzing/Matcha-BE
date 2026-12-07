@@ -31,9 +31,19 @@ class OdsayPath:
 
 
 @dataclass(frozen=True)
+class OdsayTrainLeg:
+    line_name: str | None
+    start_name: str | None
+    end_name: str | None
+    departure_time: str | None
+    arrival_time: str | None
+
+
+@dataclass(frozen=True)
 class OdsayLastTrain:
     departure_time: str
     arrival_time: str
+    legs: tuple[OdsayTrainLeg, ...]
 
 
 class OdsayClient:
@@ -98,6 +108,17 @@ class OdsayClient:
             return OdsayLastTrain(
                 departure_time=str(info["departureTime"]),
                 arrival_time=str(info["arrivalTime"]),
+                legs=tuple(
+                    OdsayTrainLeg(
+                        line_name=sub.get("laneName"),
+                        start_name=sub.get("startName"),
+                        end_name=sub.get("endName"),
+                        departure_time=sub.get("departureTime"),
+                        arrival_time=sub.get("arrivalTime"),
+                    )
+                    for sub in paths[0].get("subPath") or []
+                    if str(sub.get("movingType")) == "1"
+                ),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise self._invalid_response() from exc

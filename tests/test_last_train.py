@@ -33,12 +33,27 @@ def _client(paths: list[dict], seen: list[httpx.Request], departure: str = "23:5
         seen.append(request)
         if request.url.path.endswith("/searchPubTransPathT"):
             return httpx.Response(200, json={"result": {"path": paths}})
+        start_time = "23:45:00" if request.url.params["SID"] == "9999" else departure
         return httpx.Response(
             200,
             json={
                 "result": {
                     "notificationCode": 0,
-                    "path": [{"info": {"departureTime": departure, "arrivalTime": "00:20:00"}}],
+                    "path": [
+                        {
+                            "info": {"departureTime": start_time, "arrivalTime": "00:20:00"},
+                            "subPath": [
+                                {
+                                    "movingType": 1,
+                                    "laneName": "5호선",
+                                    "startName": "올림픽공원",
+                                    "endName": "잠실",
+                                    "departureTime": start_time,
+                                    "arrivalTime": "00:20:00",
+                                }
+                            ],
+                        }
+                    ],
                 }
             },
         )
@@ -46,14 +61,14 @@ def _client(paths: list[dict], seen: list[httpx.Request], departure: str = "23:5
     return OdsayClient(api_key="test+key", transport=httpx.MockTransport(handler))
 
 
-async def _check(client: OdsayClient):
+async def _check(client: OdsayClient, exit_at: datetime = EXIT_AT):
     return await check_last_train(
         client,
         origin_latitude=37.52,
         origin_longitude=127.12,
         destination_latitude=37.51,
         destination_longitude=127.10,
-        exit_at=EXIT_AT,
+        exit_at=exit_at,
     )
 
 
@@ -68,10 +83,25 @@ async def test_subway_route_is_checked_against_last_train(departure, expected):
 
     assert result.status == expected
     assert result.boarding_station == "올림픽공원"
+    assert result.last_train.legs[0].line_name == "5호선"
     assert result.station_arrival_at == datetime(2026, 12, 12, 23, 48, tzinfo=SEOUL)
     schedule = seen[1].url.params
     assert (schedule["SID"], schedule["EID"], schedule["MODE"], schedule["DAY"]) == ("2512", "216", "4", "2")
     assert schedule["apiKey"] == "test+key"
+
+
+@pytest.mark.anyio
+async def test_next_candidate_is_checked_on_holiday_schedule():
+    seen: list[httpx.Request] = []
+    first = _path(WALK, {**SUBWAY, "startID": 9999}, WALK)
+    second = _path(WALK, SUBWAY, WALK)
+    holiday_exit = datetime(2026, 12, 25, 23, 40, tzinfo=SEOUL)
+
+    result = await _check(_client([first, second], seen), holiday_exit)
+
+    assert result.status == "available"
+    assert result.path.legs[1].start_id == 2512
+    assert [request.url.params["DAY"] for request in seen[1:]] == ["3", "3"]
 
 
 @pytest.mark.anyio
