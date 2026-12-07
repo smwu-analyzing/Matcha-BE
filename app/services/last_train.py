@@ -53,14 +53,13 @@ async def check_last_train(
     if not candidates:
         return LastTrainCheck(status="unknown", reason="BUS_ROUTE", path=paths[0])
 
-    result: LastTrainCheck | None = None
+    checks: list[LastTrainCheck] = []
     for path in candidates:
         check = await _check_path(client, path, exit_at)
         if check.status == "available":
             return check
-        if result is None or (result.status == "unknown" and check.status == "missed"):
-            result = check
-    return result
+        checks.append(check)
+    return next((check for check in checks if check.status == "unknown"), checks[0])
 
 
 async def _check_path(
@@ -74,16 +73,20 @@ async def _check_path(
     service_date = (station_arrival_at - timedelta(hours=SERVICE_DAY_START_HOUR)).date()
 
     try:
-        last_train = await client.get_last_train(
+        last_trains = await client.get_last_trains(
             start_station_id=subway_legs[0].start_id,
             end_station_id=subway_legs[-1].end_id,
             day=_day_type(service_date),
         )
     except APIError as exc:
         return LastTrainCheck(status="unknown", reason=exc.code, path=path)
-    if last_train is None:
+    if not last_trains:
         return LastTrainCheck(status="unknown", reason="LAST_TRAIN_NOT_FOUND", path=path)
 
+    last_train = max(
+        last_trains,
+        key=lambda train: _service_time(service_date, train.departure_time),
+    )
     last_departure_at = _service_time(service_date, last_train.departure_time)
     return LastTrainCheck(
         status="available" if station_arrival_at <= last_departure_at else "missed",

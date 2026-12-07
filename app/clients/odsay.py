@@ -84,13 +84,13 @@ class OdsayClient:
         except (KeyError, TypeError, ValueError) as exc:
             raise self._invalid_response() from exc
 
-    async def get_last_train(
+    async def get_last_trains(
         self,
         *,
         start_station_id: int,
         end_station_id: int,
         day: int,
-    ) -> OdsayLastTrain | None:
+    ) -> tuple[OdsayLastTrain, ...]:
         params = {
             "SID": start_station_id,
             "EID": end_station_id,
@@ -100,26 +100,8 @@ class OdsayClient:
         result = await self._get("subwayPathSchedule", params)
         try:
             if str(result.get("notificationCode", "0")) == "2":
-                return None
-            paths = result.get("path") or []
-            if not paths:
-                return None
-            info = paths[0]["info"]
-            return OdsayLastTrain(
-                departure_time=str(info["departureTime"]),
-                arrival_time=str(info["arrivalTime"]),
-                legs=tuple(
-                    OdsayTrainLeg(
-                        line_name=sub.get("laneName"),
-                        start_name=sub.get("startName"),
-                        end_name=sub.get("endName"),
-                        departure_time=sub.get("departureTime"),
-                        arrival_time=sub.get("arrivalTime"),
-                    )
-                    for sub in paths[0].get("subPath") or []
-                    if str(sub.get("movingType")) == "1"
-                ),
-            )
+                return ()
+            return tuple(self._parse_last_train(item) for item in result.get("path") or [])
         except (KeyError, TypeError, ValueError) as exc:
             raise self._invalid_response() from exc
 
@@ -209,6 +191,25 @@ class OdsayClient:
             code="ODSAY_INVALID_RESPONSE",
             message="ODsay 응답을 처리할 수 없습니다.",
             details={"provider": "odsay"},
+        )
+
+    @staticmethod
+    def _parse_last_train(item: Any) -> OdsayLastTrain:
+        info = item["info"]
+        return OdsayLastTrain(
+            departure_time=str(info["departureTime"]),
+            arrival_time=str(info["arrivalTime"]),
+            legs=tuple(
+                OdsayTrainLeg(
+                    line_name=sub.get("laneName"),
+                    start_name=sub.get("startName"),
+                    end_name=sub.get("endName"),
+                    departure_time=sub.get("departureTime"),
+                    arrival_time=sub.get("arrivalTime"),
+                )
+                for sub in item.get("subPath") or []
+                if str(sub.get("movingType")) == "1"
+            ),
         )
 
     @staticmethod

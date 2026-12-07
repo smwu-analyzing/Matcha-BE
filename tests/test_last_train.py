@@ -28,35 +28,34 @@ SUBWAY = {
 BUS = {"trafficType": 2, "sectionTime": 20, "lane": [{"busNo": "3412"}]}
 
 
+def _schedule(departure: str) -> dict:
+    return {
+        "info": {"departureTime": departure, "arrivalTime": "00:20:00"},
+        "subPath": [
+            {
+                "movingType": 1,
+                "laneName": "5호선",
+                "startName": "올림픽공원",
+                "endName": "잠실",
+                "departureTime": departure,
+                "arrivalTime": "00:20:00",
+            }
+        ],
+    }
+
+
 def _client(paths: list[dict], seen: list[httpx.Request], departure: str = "23:50:00") -> OdsayClient:
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
         if request.url.path.endswith("/searchPubTransPathT"):
             return httpx.Response(200, json={"result": {"path": paths}})
-        start_time = "23:45:00" if request.url.params["SID"] == "9999" else departure
-        return httpx.Response(
-            200,
-            json={
-                "result": {
-                    "notificationCode": 0,
-                    "path": [
-                        {
-                            "info": {"departureTime": start_time, "arrivalTime": "00:20:00"},
-                            "subPath": [
-                                {
-                                    "movingType": 1,
-                                    "laneName": "5호선",
-                                    "startName": "올림픽공원",
-                                    "endName": "잠실",
-                                    "departureTime": start_time,
-                                    "arrivalTime": "00:20:00",
-                                }
-                            ],
-                        }
-                    ],
-                }
-            },
-        )
+        station_id = request.url.params["SID"]
+        if station_id == "8888":
+            return httpx.Response(200, json={"error": [{"code": "500", "message": "error"}]})
+        schedules = [_schedule("23:45:00")]
+        if station_id != "9999":
+            schedules.append(_schedule(departure))
+        return httpx.Response(200, json={"result": {"notificationCode": 0, "path": schedules}})
 
     return OdsayClient(api_key="test+key", transport=httpx.MockTransport(handler))
 
@@ -75,7 +74,7 @@ async def _check(client: OdsayClient, exit_at: datetime = EXIT_AT):
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("departure", "expected"),
-    [("23:50:00", "available"), ("23:45:00", "missed"), ("00:10:00", "available")],
+    [("23:50:00", "available"), ("23:46:00", "missed"), ("00:10:00", "available")],
 )
 async def test_subway_route_is_checked_against_last_train(departure, expected):
     seen: list[httpx.Request] = []
@@ -117,4 +116,9 @@ async def test_bus_route_and_provider_error_are_unknown():
         ),
     )
     result = await _check(failing)
+    assert (result.status, result.reason) == ("unknown", "ODSAY_API_ERROR")
+
+    missed = _path(WALK, {**SUBWAY, "startID": 9999}, WALK)
+    failed = _path(WALK, {**SUBWAY, "startID": 8888}, WALK)
+    result = await _check(_client([missed, failed], []))
     assert (result.status, result.reason) == ("unknown", "ODSAY_API_ERROR")
