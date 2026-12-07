@@ -105,6 +105,38 @@ async def test_next_candidate_is_checked_on_holiday_schedule():
 
 
 @pytest.mark.anyio
+async def test_odsay_cache_evicts_least_recently_used_routes_at_size_limit():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(
+            200,
+            json={"result": {"path": [_path(WALK, SUBWAY, WALK)]}},
+        )
+
+    client = OdsayClient(
+        api_key="test-key",
+        cache_ttl_seconds=3600,
+        cache_max_entries=2,
+        transport=httpx.MockTransport(handler),
+    )
+    common = {
+        "origin_latitude": 37.52,
+        "origin_longitude": 127.12,
+        "destination_latitude": 37.51,
+    }
+
+    await client.search_paths(**common, destination_longitude=127.10)
+    await client.search_paths(**common, destination_longitude=127.11)
+    await client.search_paths(**common, destination_longitude=127.12)
+    await client.search_paths(**common, destination_longitude=127.10)
+
+    assert len(client._cache) == 2
+    assert len(seen) == 4
+
+
+@pytest.mark.anyio
 async def test_missed_candidates_prefer_latest_leave_time():
     near = _path(WALK, {**SUBWAY, "startID": 9999}, WALK)
     far = _path(

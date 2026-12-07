@@ -312,6 +312,7 @@ def _notification_odsay(
     departure_time: str | None,
     *,
     bus_only: bool = False,
+    on_request: Callable[[], None] | None = None,
 ) -> OdsayClient:
     path = {
         "pathType": 2 if bus_only else 1,
@@ -342,6 +343,8 @@ def _notification_odsay(
     }
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if on_request is not None:
+            on_request()
         if request.url.path.endswith("/searchPubTransPathT"):
             return httpx.Response(200, json={"result": {"path": [path]}})
         assert departure_time is not None
@@ -609,6 +612,7 @@ def test_last_train_risk_notification_is_scheduled_updated_and_cancelled(
     client: TestClient,
     kopis: FakeKopis,
     db_session: Session,
+    test_engine,
     notification_now: None,
 ) -> None:
     performance_id = _resolve(client, "2027-03-13T18:00:00+09:00").json()["id"]
@@ -616,8 +620,15 @@ def test_last_train_risk_notification_is_scheduled_updated_and_cancelled(
     db_session.commit()
     installation_id = uuid4()
     _register_notifications(client, installation_id)
+
+    def assert_db_connection_released() -> None:
+        assert test_engine.pool.checkedout() == 0
+
     app.dependency_overrides[performance_notification_routes.get_odsay_client] = (
-        lambda: _notification_odsay("20:30:00")
+        lambda: _notification_odsay(
+            "20:30:00",
+            on_request=assert_db_connection_released,
+        )
     )
     path = f"/api/v1/performances/{performance_id}/notifications/last-train-risk"
     payload = {
@@ -719,6 +730,57 @@ def test_safe_or_unknown_last_train_analysis_does_not_create_stale_job(
     assert safe.json()["notification_id"] is None
     db_session.refresh(job)
     assert job.status == "cancelled"
+
+
+def test_sent_last_train_notification_rejects_changed_destination(
+    client: TestClient,
+    kopis: FakeKopis,
+    db_session: Session,
+    notification_now: None,
+) -> None:
+    performance_id = _resolve(client, "2027-03-13T18:00:00+09:00").json()["id"]
+    db_session.execute(update(Venue).values(default_exit_min=25))
+    db_session.commit()
+    installation_id = uuid4()
+    _register_notifications(client, installation_id)
+    app.dependency_overrides[performance_notification_routes.get_odsay_client] = (
+        lambda: _notification_odsay("20:30:00")
+    )
+    path = f"/api/v1/performances/{performance_id}/notifications/last-train-risk"
+    payload = {
+        "installation_id": str(installation_id),
+        "destination": {
+            "latitude": 37.5547,
+            "longitude": 126.9706,
+            "name": "서울역",
+        },
+    }
+    scheduled = client.post(path, json=payload)
+    job = db_session.scalar(select(NotificationJob))
+    assert job is not None
+    job.status = "sent"
+    job.sent_at = datetime(2026, 12, 8, tzinfo=UTC)
+    db_session.commit()
+
+    identical = client.post(path, json=payload)
+    changed = client.post(
+        path,
+        json={
+            **payload,
+            "destination": {**payload["destination"], "name": "용산역"},
+        },
+    )
+
+    assert scheduled.status_code == 200
+    assert identical.status_code == 200
+    assert identical.json()["notification_id"] == scheduled.json()["notification_id"]
+    assert identical.json()["status"] == "sent"
+    assert changed.status_code == 409
+    assert changed.json()["code"] == (
+        "LAST_TRAIN_RISK_NOTIFICATION_STATE_CONFLICT"
+    )
+    db_session.refresh(job)
+    assert job.body.startswith("서울역행")
 
 
 def _legacy_performance(db: Session, artist_name: str, concert_name: str) -> int:

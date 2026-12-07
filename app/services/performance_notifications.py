@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from uuid import UUID
 
@@ -42,7 +43,7 @@ def schedule_performance_exit_notification(
     title: str,
     body: str,
     click_url: str | None,
-    now: datetime,
+    clock: Callable[[], datetime],
 ) -> NotificationJob:
     return _schedule_performance_notification(
         db,
@@ -53,7 +54,7 @@ def schedule_performance_exit_notification(
         title=title,
         body=body,
         click_url=click_url,
-        now=now,
+        clock=clock,
     )
 
 
@@ -66,7 +67,7 @@ def schedule_performance_last_train_risk_notification(
     title: str,
     body: str,
     click_url: str | None,
-    now: datetime,
+    clock: Callable[[], datetime],
 ) -> NotificationJob:
     return _schedule_performance_notification(
         db,
@@ -77,7 +78,7 @@ def schedule_performance_last_train_risk_notification(
         title=title,
         body=body,
         click_url=click_url,
-        now=now,
+        clock=clock,
     )
 
 
@@ -91,7 +92,7 @@ def _schedule_performance_notification(
     title: str,
     body: str,
     click_url: str | None,
-    now: datetime,
+    clock: Callable[[], datetime],
 ) -> NotificationJob:
     is_exit = notification_type == "exit"
     deduplication_key = (
@@ -105,9 +106,10 @@ def _schedule_performance_notification(
             installation_id=installation_id,
         )
     )
-    db.scalar(
+    existing_job = db.scalar(
         select(NotificationJob)
         .where(NotificationJob.deduplication_key == deduplication_key)
+        .execution_options(populate_existing=True)
         .with_for_update()
     )
     preference = db.scalar(
@@ -155,6 +157,30 @@ def _schedule_performance_notification(
         )
 
     scheduled_at = reference_at - timedelta(minutes=preference.advance_minutes)
+    if existing_job is not None and existing_job.status in {"sent", "processing"}:
+        if _matches_existing_job(
+            existing_job,
+            notification_type=notification_type,
+            scheduled_at=scheduled_at,
+            title=title,
+            body=body,
+            click_url=click_url,
+        ):
+            return existing_job
+        raise PerformanceNotificationUnavailable(
+            (
+                "EXIT_NOTIFICATION_STATE_CONFLICT"
+                if is_exit
+                else "LAST_TRAIN_RISK_NOTIFICATION_STATE_CONFLICT"
+            ),
+            "이미 발송됐거나 발송 처리 중인 알림을 다른 내용으로 변경할 수 없습니다.",
+            details={
+                "notification_id": str(existing_job.id),
+                "status": existing_job.status,
+            },
+        )
+
+    now = clock()
     if scheduled_at <= now:
         raise PerformanceNotificationUnavailable(
             (
@@ -191,6 +217,24 @@ def _schedule_performance_notification(
             details={"installation_id": str(installation_id)},
         )
     return job
+
+
+def _matches_existing_job(
+    job: NotificationJob,
+    *,
+    notification_type: NotificationType,
+    scheduled_at: datetime,
+    title: str,
+    body: str,
+    click_url: str | None,
+) -> bool:
+    return (
+        job.notification_type == notification_type
+        and job.scheduled_at == scheduled_at
+        and job.title == title
+        and job.body == body
+        and job.click_url == click_url
+    )
 
 
 def cancel_performance_exit_notification(

@@ -90,7 +90,8 @@ FCM 설치가 없거나 퇴장 알림이 꺼져 있으면 `409`를 반환합니�
 선택적인 HTTPS `click_url`을 전달합니다. ODsay 결과는 실시간 열차 위치가 아니라 현재
 경로 후보와 날짜별 막차 시간표이므로, 운행 장애나 임시 시간표 변경까지 보장하지 않습니다.
 운영 환경에는 `ODSAY_API_KEY`를 주입해야 하며 `ODSAY_API_BASE_URL`,
-`ODSAY_TIMEOUT_SECONDS`, `ODSAY_CACHE_TTL_SECONDS`로 공급자 설정을 조정할 수 있습니다.
+`ODSAY_TIMEOUT_SECONDS`, `ODSAY_CACHE_TTL_SECONDS`, `ODSAY_CACHE_MAX_ENTRIES`로
+공급자 설정과 프로세스 내 경로·시간표 캐시의 보존 시간·최대 항목 수를 조정할 수 있습니다.
 
 Azure Functions의 `function_app.py`는 매분 발송 시각이 지난 예약을 조회해 FCM으로
 전송합니다. 일시적인 실패는 1분 후 최대 3회까지 재시도하고, FCM에서 해제된 설치로

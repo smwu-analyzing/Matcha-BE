@@ -1,3 +1,4 @@
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 from time import monotonic
@@ -58,14 +59,18 @@ class OdsayClient:
         base_url: str = "https://api.odsay.com/v1/api",
         timeout_seconds: float = 8.0,
         cache_ttl_seconds: float = 43200.0,
+        cache_max_entries: int = 256,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
+        if cache_max_entries < 1:
+            raise ValueError("cache_max_entries must be positive")
         self.api_key = api_key.strip()
         self.base_url = base_url.rstrip("/")
         self.timeout_seconds = timeout_seconds
         self.cache_ttl_seconds = cache_ttl_seconds
+        self.cache_max_entries = cache_max_entries
         self.transport = transport
-        self._cache: dict[tuple[Any, ...], tuple[float, Any]] = {}
+        self._cache: OrderedDict[tuple[Any, ...], tuple[float, Any]] = OrderedDict()
 
     async def search_paths(
         self,
@@ -106,8 +111,11 @@ class OdsayClient:
         parse: Callable[[dict[str, Any]], T],
     ) -> T:
         cache_key = (endpoint, *sorted(params.items()))
+        now = monotonic()
+        self._evict_expired(now)
         cached = self._cache.get(cache_key)
-        if cached is not None and cached[0] > monotonic():
+        if cached is not None and cached[0] > now:
+            self._cache.move_to_end(cache_key)
             return cached[1]
 
         if not self.api_key:
@@ -178,7 +186,15 @@ class OdsayClient:
             raise self._invalid_response() from exc
         if self.cache_ttl_seconds > 0:
             self._cache[cache_key] = (monotonic() + self.cache_ttl_seconds, parsed)
+            self._cache.move_to_end(cache_key)
+            while len(self._cache) > self.cache_max_entries:
+                self._cache.popitem(last=False)
         return parsed
+
+    def _evict_expired(self, now: float) -> None:
+        expired = [key for key, value in self._cache.items() if value[0] <= now]
+        for key in expired:
+            self._cache.pop(key, None)
 
     @staticmethod
     def _error_code(error: Any) -> str | None:

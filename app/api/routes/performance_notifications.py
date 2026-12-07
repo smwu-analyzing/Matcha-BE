@@ -1,15 +1,17 @@
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
 from typing import Annotated, Callable
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Path, Request, Response, status
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
+from starlette.concurrency import run_in_threadpool
 
 from app.clients.odsay import OdsayClient
 from app.core.config import Settings, get_settings
 from app.core.exceptions import APIError
-from app.db.session import get_db
+from app.db.session import get_db, get_session_factory
 from app.schemas.error import ErrorResponse
 from app.schemas.exit_recommendations import LastTrainResponse
 from app.schemas.notifications import (
@@ -34,6 +36,20 @@ router = APIRouter()
 NotificationClock = Callable[[], datetime]
 
 
+@dataclass(frozen=True)
+class LastTrainAnalysisInput:
+    origin_latitude: float
+    origin_longitude: float
+    estimate: dict
+
+
+@dataclass(frozen=True)
+class NotificationJobResult:
+    id: UUID
+    scheduled_at: datetime
+    status: str
+
+
 def get_notification_clock() -> NotificationClock:
     return lambda: datetime.now(UTC)
 
@@ -44,12 +60,14 @@ def _cached_odsay_client(
     base_url: str,
     timeout_seconds: float,
     cache_ttl_seconds: float,
+    cache_max_entries: int,
 ) -> OdsayClient:
     return OdsayClient(
         api_key=api_key,
         base_url=base_url,
         timeout_seconds=timeout_seconds,
         cache_ttl_seconds=cache_ttl_seconds,
+        cache_max_entries=cache_max_entries,
     )
 
 
@@ -61,6 +79,7 @@ def get_odsay_client(
         settings.odsay_api_base_url,
         settings.odsay_timeout_seconds,
         settings.odsay_cache_ttl_seconds,
+        settings.odsay_cache_max_entries,
     )
 
 
@@ -92,11 +111,24 @@ def _get_exit_estimate(
     request: Request,
     performance_id: int,
 ) -> dict:
+    return _predict_exit_estimate(
+        db,
+        model=_get_model(request),
+        performance_id=performance_id,
+    )
+
+
+def _predict_exit_estimate(
+    db: Session,
+    *,
+    model,
+    performance_id: int,
+) -> dict:
     try:
         estimate = predict_resolved_end_time(
             db,
             performance_id=performance_id,
-            model=_get_model(request),
+            model=model,
         )
     except (ValueError, RuntimeError) as exc:
         raise APIError(
@@ -125,6 +157,69 @@ def _get_exit_estimate(
     return estimate
 
 
+def _prepare_last_train_analysis(
+    session_factory: sessionmaker[Session],
+    *,
+    model,
+    performance_id: int,
+) -> LastTrainAnalysisInput:
+    with session_factory() as db:
+        performance = _get_performance_or_raise(db, performance_id)
+        estimate = _predict_exit_estimate(
+            db,
+            model=model,
+            performance_id=performance_id,
+        )
+        return LastTrainAnalysisInput(
+            origin_latitude=performance.venue.location.latitude,
+            origin_longitude=performance.venue.location.longitude,
+            estimate=estimate,
+        )
+
+
+def _schedule_last_train_risk(
+    session_factory: sessionmaker[Session],
+    *,
+    performance_id: int,
+    installation_id: UUID,
+    reference_at: datetime,
+    title: str,
+    body: str,
+    click_url: str | None,
+    clock: NotificationClock,
+) -> NotificationJobResult:
+    with session_factory() as db:
+        job = schedule_performance_last_train_risk_notification(
+            db,
+            performance_id=performance_id,
+            installation_id=installation_id,
+            reference_at=reference_at,
+            title=title,
+            body=body,
+            click_url=click_url,
+            clock=clock,
+        )
+        return NotificationJobResult(
+            id=job.id,
+            scheduled_at=job.scheduled_at,
+            status=job.status,
+        )
+
+
+def _cancel_last_train_risk(
+    session_factory: sessionmaker[Session],
+    *,
+    performance_id: int,
+    installation_id: UUID,
+) -> bool:
+    with session_factory() as db:
+        return cancel_performance_last_train_risk_notification(
+            db,
+            performance_id=performance_id,
+            installation_id=installation_id,
+        )
+
+
 def _raise_scheduling_error(error: ExitNotificationUnavailable) -> None:
     conflict_codes = {
         "NOTIFICATION_PREFERENCE_NOT_FOUND",
@@ -135,6 +230,8 @@ def _raise_scheduling_error(error: ExitNotificationUnavailable) -> None:
         "LAST_TRAIN_RISK_NOTIFICATION_DISABLED",
         "LAST_TRAIN_RISK_NOTIFICATION_STATE_CHANGED",
         "LAST_TRAIN_RISK_NOTIFICATION_ALREADY_PROCESSING",
+        "EXIT_NOTIFICATION_STATE_CONFLICT",
+        "LAST_TRAIN_RISK_NOTIFICATION_STATE_CONFLICT",
     }
     raise APIError(
         status_code=(
@@ -215,7 +312,7 @@ def save_performance_exit_notification(
             title="곧 공연장을 나갈 시간이에요",
             body=f"{performance.concert_name}의 AI 예상 퇴장 시각이 다가오고 있어요.",
             click_url=str(payload.click_url) if payload.click_url is not None else None,
-            now=clock(),
+            clock=clock,
         )
     except ExitNotificationUnavailable as exc:
         _raise_scheduling_error(exc)
@@ -252,11 +349,10 @@ async def save_performance_last_train_risk_notification(
     performance_id: Annotated[int, Path(description="내부 공연 회차 식별자")],
     payload: PerformanceLastTrainRiskNotificationRequest,
     request: Request,
-    db: Session = Depends(get_db),
+    session_factory: sessionmaker[Session] = Depends(get_session_factory),
     clock: NotificationClock = Depends(get_notification_clock),
     client: OdsayClient = Depends(get_odsay_client),
 ) -> PerformanceLastTrainRiskNotificationResponse:
-    performance = _get_performance_or_raise(db, performance_id)
     destination_name = payload.destination.name.strip()
     if not destination_name:
         raise APIError(
@@ -266,12 +362,18 @@ async def save_performance_last_train_risk_notification(
             details={"field": "destination.name"},
         )
 
-    estimate = _get_exit_estimate(db, request, performance_id)
+    analysis = await run_in_threadpool(
+        _prepare_last_train_analysis,
+        session_factory,
+        model=_get_model(request),
+        performance_id=performance_id,
+    )
+    estimate = analysis.estimate
     exit_at = datetime.fromisoformat(estimate["estimated_exit_at"])
     check = await check_last_train(
         client,
-        origin_latitude=performance.venue.location.latitude,
-        origin_longitude=performance.venue.location.longitude,
+        origin_latitude=analysis.origin_latitude,
+        origin_longitude=analysis.origin_longitude,
         destination_latitude=payload.destination.latitude,
         destination_longitude=payload.destination.longitude,
         exit_at=exit_at,
@@ -287,8 +389,9 @@ async def save_performance_last_train_risk_notification(
     job = None
     if recommendation["risk"] == "safe":
         try:
-            cancel_performance_last_train_risk_notification(
-                db,
+            await run_in_threadpool(
+                _cancel_last_train_risk,
+                session_factory,
                 performance_id=performance_id,
                 installation_id=payload.installation_id,
             )
@@ -296,8 +399,9 @@ async def save_performance_last_train_risk_notification(
             _raise_scheduling_error(exc)
     else:
         try:
-            job = schedule_performance_last_train_risk_notification(
-                db,
+            job = await run_in_threadpool(
+                _schedule_last_train_risk,
+                session_factory,
                 performance_id=performance_id,
                 installation_id=payload.installation_id,
                 reference_at=reference_at,
@@ -308,7 +412,7 @@ async def save_performance_last_train_risk_notification(
                 click_url=(
                     str(payload.click_url) if payload.click_url is not None else None
                 ),
-                now=clock(),
+                clock=clock,
             )
         except ExitNotificationUnavailable as exc:
             _raise_scheduling_error(exc)

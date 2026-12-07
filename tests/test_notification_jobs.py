@@ -129,6 +129,14 @@ def test_performance_schedule_uses_delivery_compatible_lock_order(
         lambda *args, **kwargs: expected_job,
     )
 
+    def clock() -> datetime:
+        assert db.locked_tables == [
+            "notification_jobs",
+            "notification_preferences",
+            "push_installations",
+        ]
+        return datetime(2026, 12, 8, tzinfo=UTC)
+
     job = performance_notifications.schedule_performance_exit_notification(
         db,
         performance_id=1,
@@ -137,7 +145,7 @@ def test_performance_schedule_uses_delivery_compatible_lock_order(
         title="퇴장 알림",
         body="공연장을 나갈 시간입니다.",
         click_url=None,
-        now=datetime(2026, 12, 8, tzinfo=UTC),
+        clock=clock,
     )
 
     assert job is expected_job
