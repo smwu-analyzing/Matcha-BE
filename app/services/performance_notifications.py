@@ -6,10 +6,14 @@ from sqlalchemy.orm import Session
 
 from app.models import NotificationPreference, PushInstallation
 from app.models.notification_job import NotificationJob
-from app.services.notification_jobs import cancel_notification, schedule_notification
+from app.services.notification_jobs import (
+    NotificationType,
+    cancel_notification,
+    schedule_notification,
+)
 
 
-class ExitNotificationUnavailable(Exception):
+class PerformanceNotificationUnavailable(Exception):
     def __init__(self, code: str, message: str, *, details: dict | None = None) -> None:
         super().__init__(message)
         self.code = code
@@ -19,6 +23,14 @@ class ExitNotificationUnavailable(Exception):
 
 def exit_notification_key(*, performance_id: int, installation_id: UUID) -> str:
     return f"performance:{performance_id}:installation:{installation_id}:exit"
+
+
+def last_train_risk_notification_key(
+    *, performance_id: int, installation_id: UUID
+) -> str:
+    return (
+        f"performance:{performance_id}:installation:{installation_id}:last_train_risk"
+    )
 
 
 def schedule_performance_exit_notification(
@@ -32,21 +44,100 @@ def schedule_performance_exit_notification(
     click_url: str | None,
     now: datetime,
 ) -> NotificationJob:
+    return _schedule_performance_notification(
+        db,
+        performance_id=performance_id,
+        installation_id=installation_id,
+        notification_type="exit",
+        reference_at=reference_at,
+        title=title,
+        body=body,
+        click_url=click_url,
+        now=now,
+    )
+
+
+def schedule_performance_last_train_risk_notification(
+    db: Session,
+    *,
+    performance_id: int,
+    installation_id: UUID,
+    reference_at: datetime,
+    title: str,
+    body: str,
+    click_url: str | None,
+    now: datetime,
+) -> NotificationJob:
+    return _schedule_performance_notification(
+        db,
+        performance_id=performance_id,
+        installation_id=installation_id,
+        notification_type="last_train_risk",
+        reference_at=reference_at,
+        title=title,
+        body=body,
+        click_url=click_url,
+        now=now,
+    )
+
+
+def _schedule_performance_notification(
+    db: Session,
+    *,
+    performance_id: int,
+    installation_id: UUID,
+    notification_type: NotificationType,
+    reference_at: datetime,
+    title: str,
+    body: str,
+    click_url: str | None,
+    now: datetime,
+) -> NotificationJob:
+    is_exit = notification_type == "exit"
+    deduplication_key = (
+        exit_notification_key(
+            performance_id=performance_id,
+            installation_id=installation_id,
+        )
+        if is_exit
+        else last_train_risk_notification_key(
+            performance_id=performance_id,
+            installation_id=installation_id,
+        )
+    )
+    db.scalar(
+        select(NotificationJob)
+        .where(NotificationJob.deduplication_key == deduplication_key)
+        .with_for_update()
+    )
     preference = db.scalar(
         select(NotificationPreference).where(
             NotificationPreference.installation_id == installation_id
         ).with_for_update()
     )
     if preference is None:
-        raise ExitNotificationUnavailable(
+        raise PerformanceNotificationUnavailable(
             "NOTIFICATION_PREFERENCE_NOT_FOUND",
             "먼저 브라우저 설치의 알림 설정을 저장해 주세요.",
             details={"installation_id": str(installation_id)},
         )
-    if not preference.exit_notification_enabled:
-        raise ExitNotificationUnavailable(
-            "EXIT_NOTIFICATION_DISABLED",
-            "퇴장 알림이 비활성화되어 있습니다.",
+    enabled = (
+        preference.exit_notification_enabled
+        if is_exit
+        else preference.last_train_risk_notification_enabled
+    )
+    if not enabled:
+        raise PerformanceNotificationUnavailable(
+            (
+                "EXIT_NOTIFICATION_DISABLED"
+                if is_exit
+                else "LAST_TRAIN_RISK_NOTIFICATION_DISABLED"
+            ),
+            (
+                "퇴장 알림이 비활성화되어 있습니다."
+                if is_exit
+                else "막차 위험 알림이 비활성화되어 있습니다."
+            ),
             details={"installation_id": str(installation_id)},
         )
 
@@ -57,7 +148,7 @@ def schedule_performance_exit_notification(
         ).with_for_update()
     )
     if installation is None:
-        raise ExitNotificationUnavailable(
+        raise PerformanceNotificationUnavailable(
             "PUSH_INSTALLATION_NOT_ACTIVE",
             "먼저 활성 FCM 설치 정보를 등록해 주세요.",
             details={"installation_id": str(installation_id)},
@@ -65,8 +156,12 @@ def schedule_performance_exit_notification(
 
     scheduled_at = reference_at - timedelta(minutes=preference.advance_minutes)
     if scheduled_at <= now:
-        raise ExitNotificationUnavailable(
-            "EXIT_NOTIFICATION_TIME_ALREADY_PASSED",
+        raise PerformanceNotificationUnavailable(
+            (
+                "EXIT_NOTIFICATION_TIME_ALREADY_PASSED"
+                if is_exit
+                else "LAST_TRAIN_RISK_NOTIFICATION_TIME_ALREADY_PASSED"
+            ),
             "사전 알림 시각이 이미 지나 예약할 수 없습니다.",
             details={
                 "reference_at": reference_at.isoformat(),
@@ -78,19 +173,20 @@ def schedule_performance_exit_notification(
     job = schedule_notification(
         db,
         installation_id=installation_id,
-        notification_type="exit",
+        notification_type=notification_type,
         reference_at=reference_at,
-        deduplication_key=exit_notification_key(
-            performance_id=performance_id,
-            installation_id=installation_id,
-        ),
+        deduplication_key=deduplication_key,
         title=title,
         body=body,
         click_url=click_url,
     )
     if job is None:
-        raise ExitNotificationUnavailable(
-            "EXIT_NOTIFICATION_STATE_CHANGED",
+        raise PerformanceNotificationUnavailable(
+            (
+                "EXIT_NOTIFICATION_STATE_CHANGED"
+                if is_exit
+                else "LAST_TRAIN_RISK_NOTIFICATION_STATE_CHANGED"
+            ),
             "알림 설정 또는 FCM 설치 상태가 변경되어 예약하지 못했습니다.",
             details={"installation_id": str(installation_id)},
         )
@@ -103,9 +199,46 @@ def cancel_performance_exit_notification(
     performance_id: int,
     installation_id: UUID,
 ) -> bool:
-    deduplication_key = exit_notification_key(
+    return _cancel_performance_notification(
+        db,
         performance_id=performance_id,
         installation_id=installation_id,
+        notification_type="exit",
+    )
+
+
+def cancel_performance_last_train_risk_notification(
+    db: Session,
+    *,
+    performance_id: int,
+    installation_id: UUID,
+) -> bool:
+    return _cancel_performance_notification(
+        db,
+        performance_id=performance_id,
+        installation_id=installation_id,
+        notification_type="last_train_risk",
+    )
+
+
+def _cancel_performance_notification(
+    db: Session,
+    *,
+    performance_id: int,
+    installation_id: UUID,
+    notification_type: NotificationType,
+) -> bool:
+    is_exit = notification_type == "exit"
+    deduplication_key = (
+        exit_notification_key(
+            performance_id=performance_id,
+            installation_id=installation_id,
+        )
+        if is_exit
+        else last_train_risk_notification_key(
+            performance_id=performance_id,
+            installation_id=installation_id,
+        )
     )
     job = db.scalar(
         select(NotificationJob)
@@ -113,9 +246,17 @@ def cancel_performance_exit_notification(
         .execution_options(populate_existing=True)
     )
     if job is not None and job.status == "processing":
-        raise ExitNotificationUnavailable(
-            "EXIT_NOTIFICATION_ALREADY_PROCESSING",
-            "이미 발송 처리 중인 퇴장 알림은 취소할 수 없습니다.",
+        raise PerformanceNotificationUnavailable(
+            (
+                "EXIT_NOTIFICATION_ALREADY_PROCESSING"
+                if is_exit
+                else "LAST_TRAIN_RISK_NOTIFICATION_ALREADY_PROCESSING"
+            ),
+            (
+                "이미 발송 처리 중인 퇴장 알림은 취소할 수 없습니다."
+                if is_exit
+                else "이미 발송 처리 중인 막차 위험 알림은 취소할 수 없습니다."
+            ),
             details={
                 "performance_id": performance_id,
                 "installation_id": str(installation_id),
@@ -136,12 +277,24 @@ def cancel_performance_exit_notification(
         )
     )
     if current is not None and current.status == "processing":
-        raise ExitNotificationUnavailable(
-            "EXIT_NOTIFICATION_ALREADY_PROCESSING",
-            "이미 발송 처리 중인 퇴장 알림은 취소할 수 없습니다.",
+        raise PerformanceNotificationUnavailable(
+            (
+                "EXIT_NOTIFICATION_ALREADY_PROCESSING"
+                if is_exit
+                else "LAST_TRAIN_RISK_NOTIFICATION_ALREADY_PROCESSING"
+            ),
+            (
+                "이미 발송 처리 중인 퇴장 알림은 취소할 수 없습니다."
+                if is_exit
+                else "이미 발송 처리 중인 막차 위험 알림은 취소할 수 없습니다."
+            ),
             details={
                 "performance_id": performance_id,
                 "installation_id": str(installation_id),
             },
         )
     return False
+
+
+# 기존 호출자와 테스트의 이름 호환성을 유지한다.
+ExitNotificationUnavailable = PerformanceNotificationUnavailable

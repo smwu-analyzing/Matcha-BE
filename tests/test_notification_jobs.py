@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
@@ -7,6 +8,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.models import NotificationJob, NotificationPreference, PushInstallation
+from app.services import performance_notifications
 from app.services.notification_jobs import (
     NotificationDeliveryError,
     NotificationTargetUnavailable,
@@ -85,6 +87,26 @@ class ReplacingUnregisteredSender:
         raise NotificationTargetUnavailable("FCM_UNREGISTERED")
 
 
+class LockOrderSession:
+    def __init__(self) -> None:
+        self.locked_tables: list[str] = []
+
+    def scalar(self, statement):
+        table_name = statement.get_final_froms()[0].name
+        assert statement._for_update_arg is not None
+        self.locked_tables.append(table_name)
+        if table_name == "notification_jobs":
+            return None
+        if table_name == "notification_preferences":
+            return SimpleNamespace(
+                exit_notification_enabled=True,
+                advance_minutes=10,
+            )
+        if table_name == "push_installations":
+            return SimpleNamespace(active=True)
+        raise AssertionError(f"unexpected table: {table_name}")
+
+
 def _register(client: TestClient, installation_id: UUID) -> None:
     client.put(
         f"/api/v1/notification-preferences/{installation_id}",
@@ -94,6 +116,36 @@ def _register(client: TestClient, installation_id: UUID) -> None:
         f"/api/v1/push-installations/{installation_id}",
         json={"fid": f"firebase-installation-id-{installation_id}"},
     )
+
+
+def test_performance_schedule_uses_delivery_compatible_lock_order(
+    monkeypatch,
+) -> None:
+    db = LockOrderSession()
+    expected_job = SimpleNamespace(id=uuid4(), status="pending")
+    monkeypatch.setattr(
+        performance_notifications,
+        "schedule_notification",
+        lambda *args, **kwargs: expected_job,
+    )
+
+    job = performance_notifications.schedule_performance_exit_notification(
+        db,
+        performance_id=1,
+        installation_id=uuid4(),
+        reference_at=datetime(2027, 1, 1, tzinfo=UTC),
+        title="퇴장 알림",
+        body="공연장을 나갈 시간입니다.",
+        click_url=None,
+        now=datetime(2026, 12, 8, tzinfo=UTC),
+    )
+
+    assert job is expected_job
+    assert db.locked_tables == [
+        "notification_jobs",
+        "notification_preferences",
+        "push_installations",
+    ]
 
 
 def _schedule_due_job(

@@ -18,6 +18,7 @@ from app.api.routes import performance_notifications as performance_notification
 from app.api.routes.performance_notifications import get_notification_clock
 from app.api.routes.performances import get_kakao_mobility_client, get_kopis_client
 from app.clients.kopis import KopisClient
+from app.clients.odsay import OdsayClient
 from app.main import app
 from app.models import NotificationJob, Performance, PerformanceAIInput, Venue
 from app.schemas.routes import DrivingRouteResponse, DrivingRouteSummary
@@ -307,6 +308,77 @@ def notification_now() -> Generator[None, None, None]:
     app.dependency_overrides.pop(get_notification_clock, None)
 
 
+def _notification_odsay(
+    departure_time: str | None,
+    *,
+    bus_only: bool = False,
+) -> OdsayClient:
+    path = {
+        "pathType": 2 if bus_only else 1,
+        "info": {"totalTime": 45, "payment": 1550},
+        "subPath": (
+            [
+                {
+                    "trafficType": 2,
+                    "sectionTime": 45,
+                    "lane": [{"busNo": "3412"}],
+                }
+            ]
+            if bus_only
+            else [
+                {"trafficType": 3, "sectionTime": 8},
+                {
+                    "trafficType": 1,
+                    "sectionTime": 32,
+                    "startName": "올림픽공원",
+                    "endName": "서울역",
+                    "startID": 2512,
+                    "endID": 426,
+                    "lane": [{"name": "수도권 5호선"}],
+                },
+                {"trafficType": 3, "sectionTime": 5},
+            ]
+        ),
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/searchPubTransPathT"):
+            return httpx.Response(200, json={"result": {"path": [path]}})
+        assert departure_time is not None
+        return httpx.Response(
+            200,
+            json={
+                "result": {
+                    "notificationCode": 0,
+                    "path": [
+                        {
+                            "info": {
+                                "departureTime": departure_time,
+                                "arrivalTime": "23:59:00",
+                            },
+                            "subPath": [
+                                {
+                                    "movingType": 1,
+                                    "laneName": "5호선",
+                                    "startName": "올림픽공원",
+                                    "endName": "서울역",
+                                    "departureTime": departure_time,
+                                    "arrivalTime": "23:59:00",
+                                }
+                            ],
+                        }
+                    ],
+                }
+            },
+        )
+
+    return OdsayClient(
+        api_key="test-key",
+        cache_ttl_seconds=0,
+        transport=httpx.MockTransport(handler),
+    )
+
+
 def test_ai_exit_notification_is_scheduled_and_updated(
     client: TestClient,
     kopis: FakeKopis,
@@ -531,6 +603,122 @@ def test_ai_exit_notification_reads_clock_after_prediction(
     )
 
     assert response.status_code == 200
+
+
+def test_last_train_risk_notification_is_scheduled_updated_and_cancelled(
+    client: TestClient,
+    kopis: FakeKopis,
+    db_session: Session,
+    notification_now: None,
+) -> None:
+    performance_id = _resolve(client, "2027-03-13T18:00:00+09:00").json()["id"]
+    db_session.execute(update(Venue).values(default_exit_min=25))
+    db_session.commit()
+    installation_id = uuid4()
+    _register_notifications(client, installation_id)
+    app.dependency_overrides[performance_notification_routes.get_odsay_client] = (
+        lambda: _notification_odsay("20:30:00")
+    )
+    path = f"/api/v1/performances/{performance_id}/notifications/last-train-risk"
+    payload = {
+        "installation_id": str(installation_id),
+        "destination": {
+            "latitude": 37.5547,
+            "longitude": 126.9706,
+            "name": "서울역",
+        },
+        "click_url": "https://smwu-matcha.vercel.app/return",
+    }
+
+    first = client.post(path, json=payload)
+    client.put(
+        f"/api/v1/notification-preferences/{installation_id}",
+        json={"advance_minutes": 20},
+    )
+    updated = client.post(path, json=payload)
+
+    assert first.status_code == 200
+    assert updated.status_code == 200
+    first_body = first.json()
+    updated_body = updated.json()
+    assert first_body["scheduled"] is True
+    assert first_body["risk"] == "danger"
+    assert first_body["notification_type"] == "last_train_risk"
+    assert first_body["last_train"]["status"] == "missed"
+    assert [leg["mode"] for leg in first_body["route"]] == [
+        "walk",
+        "subway",
+        "walk",
+    ]
+    assert updated_body["notification_id"] == first_body["notification_id"]
+    reference_at = datetime.fromisoformat(updated_body["reference_at"])
+    assert datetime.fromisoformat(first_body["scheduled_at"]) == (
+        reference_at - timedelta(minutes=10)
+    )
+    assert datetime.fromisoformat(updated_body["scheduled_at"]) == (
+        reference_at - timedelta(minutes=20)
+    )
+    assert db_session.scalar(select(func.count(NotificationJob.id))) == 1
+
+    cancelled = client.delete(f"{path}/{installation_id}")
+
+    assert cancelled.status_code == 204
+    job = db_session.scalar(select(NotificationJob))
+    db_session.refresh(job)
+    assert job.status == "cancelled"
+
+
+def test_safe_or_unknown_last_train_analysis_does_not_create_stale_job(
+    client: TestClient,
+    kopis: FakeKopis,
+    db_session: Session,
+    notification_now: None,
+) -> None:
+    performance_id = _resolve(client, "2027-03-13T18:00:00+09:00").json()["id"]
+    db_session.execute(update(Venue).values(default_exit_min=25))
+    db_session.commit()
+    installation_id = uuid4()
+    _register_notifications(client, installation_id)
+    path = f"/api/v1/performances/{performance_id}/notifications/last-train-risk"
+    payload = {
+        "installation_id": str(installation_id),
+        "destination": {
+            "latitude": 37.5547,
+            "longitude": 126.9706,
+            "name": "서울역",
+        },
+    }
+    app.dependency_overrides[performance_notification_routes.get_odsay_client] = (
+        lambda: _notification_odsay("20:30:00")
+    )
+    risky = client.post(path, json=payload)
+    assert risky.status_code == 200 and risky.json()["scheduled"] is True
+    job = db_session.scalar(select(NotificationJob))
+    original_scheduled_at = job.scheduled_at
+
+    app.dependency_overrides[performance_notification_routes.get_odsay_client] = (
+        lambda: _notification_odsay(None, bus_only=True)
+    )
+    unknown = client.post(path, json=payload)
+
+    assert unknown.status_code == 422
+    assert unknown.json()["code"] == "LAST_TRAIN_RISK_NOT_AVAILABLE"
+    assert unknown.json()["details"]["reason"] == "BUS_ROUTE"
+    db_session.refresh(job)
+    assert job.status == "pending"
+    assert job.scheduled_at == original_scheduled_at
+
+    app.dependency_overrides[performance_notification_routes.get_odsay_client] = (
+        lambda: _notification_odsay("23:50:00")
+    )
+    safe = client.post(path, json=payload)
+
+    assert safe.status_code == 200
+    assert safe.json()["risk"] == "safe"
+    assert safe.json()["scheduled"] is False
+    assert safe.json()["notification_id"] is None
+    db_session.refresh(job)
+    assert job.status == "cancelled"
 
 
 def _legacy_performance(db: Session, artist_name: str, concert_name: str) -> int:

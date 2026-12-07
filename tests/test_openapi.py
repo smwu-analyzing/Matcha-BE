@@ -32,6 +32,8 @@ def test_openapi_documents_current_api_contract(client: TestClient) -> None:
         "/api/v1/performances/{performance_id}/route",
         "/api/v1/performances/{performance_id}/notifications/exit",
         "/api/v1/performances/{performance_id}/notifications/exit/{installation_id}",
+        "/api/v1/performances/{performance_id}/notifications/last-train-risk",
+        "/api/v1/performances/{performance_id}/notifications/last-train-risk/{installation_id}",
         "/api/v1/venues/{venue_id}",
         "/api/v1/places/search",
         "/api/v1/routes/public-transit",
